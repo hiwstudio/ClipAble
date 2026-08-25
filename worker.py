@@ -3,8 +3,9 @@
 ponytail: single worker, SQLite claim. Move to Postgres SKIP LOCKED when a second
 worker exists — the claim is the only thing that changes.
 """
-import time, traceback
-from core import db, MEDIA, acquire, clip, log
+import json, time, traceback
+from core import db, MEDIA, log
+from engines import ENGINES
 
 MAX_ATTEMPTS = 2
 
@@ -19,21 +20,23 @@ def claim(c):
 
 def process(c, job):
     jid = job["id"]
+    engine = job["engine"] or "raw"
     workdir = MEDIA / str(jid)
-    log(jid, "downloading", job["url"])
+    workdir.mkdir(parents=True, exist_ok=True)
+    log(jid, engine, job["url"])
     t0 = time.time()
-    src, method = acquire(job["url"], workdir)
-    import os
-    size = os.path.getsize(src)
-    c.execute("UPDATE jobs SET stage='clipping',src_path=?,src_bytes=?,acq_method=? WHERE id=?",
-              (src, size, method, jid))
-    log(jid, "downloaded", f"{size/1e6:.1f}MB via {method} in {time.time()-t0:.0f}s")
 
-    out = workdir / "clip.mp4"
-    clip(src, out, job["start_s"], job["end_s"])
-    c.execute("UPDATE jobs SET status='done',stage='done',out_path=?,finished_at=? WHERE id=?",
-              (str(out), time.time(), jid))
-    log(jid, "done", str(out))
+    result = ENGINES[engine](job, workdir)
+
+    clips = result.get("clips", [])
+    status = "paused" if result.get("paused") else "done"
+    c.execute("UPDATE jobs SET status=?,stage=?,acq_method=?,src_bytes=?,clips_json=?,"
+              "out_path=?,finished_at=? WHERE id=?",
+              (status, status, result.get("acq_method"), result.get("src_bytes"),
+               json.dumps(clips), clips[0]["file"] if clips else None,
+               time.time(), jid))
+    log(jid, status, f"{len(clips)} clip(s) in {time.time()-t0:.0f}s")
+
 
 def main():
     c = db()

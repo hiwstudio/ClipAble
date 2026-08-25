@@ -2,6 +2,7 @@
 step 1 proves acquisition works. Run: py -m uvicorn app:app --reload --port 8000"""
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, JSONResponse
+import json
 from urllib.parse import parse_qsl
 
 from core import db, create_job, get_job
@@ -16,17 +17,29 @@ table{width:100%%;border-collapse:collapse;margin-top:24px}td,th{text-align:left
 <h2>ClipAble</h2>
 <form method=post action=/jobs>
 <p><input name=url placeholder="https://www.youtube.com/watch?v=..." required></p>
-<p>start <input name=start_s value=0 size=6> end <input name=end_s value=30 size=6> seconds
-<button>Clip</button></p></form>
-<table><tr><th>#<th>url<th>status<th>stage<th>src<th>out</tr>%s</table>
+<p>engine <select name=engine>
+<option value=clipinn>clipinn — scored viral clips, 9:16, subtitles</option>
+<option value=raw>raw — plain time range</option></select>
+start <input name=start_s value=0 size=6> end <input name=end_s value=30 size=6> s
+<button>Clip</button></p>
+<p style="color:#666;font-size:13px">raw uses the start/end seconds. clipinn ignores them and picks its own moments.</p></form>
+<table><tr><th>#<th>url<th>engine<th>status<th>clips</tr>%s</table>
 <script>setTimeout(()=>location.reload(),3000)</script>"""
 
 def row(j):
-    out = f'<a href="/download/{j["id"]}">clip.mp4</a>' if j["status"] == "done" else ""
     err = f'<div class=err>{(j["error"] or "")[:200]}</div>' if j["error"] else ""
-    mb = f'{j["src_bytes"]/1e6:.1f}MB {j["acq_method"] or ""}' if j["src_bytes"] else ""
-    return (f'<tr><td>{j["id"]}<td>{j["url"][:60]}{err}<td class={j["status"]}>{j["status"]}'
-            f'<td>{j["stage"]}<td>{mb}<td>{out}</tr>')
+    clips = json.loads(j["clips_json"]) if j["clips_json"] else []
+    links = "".join(
+        f'<div><a href="/download/{j["id"]}/{i}">clip {i+1}</a>'
+        f' {c.get("duration_s") or "?"}s'
+        f'{" score " + str(c["score"]) if c.get("score") else ""}'
+        f'{" — " + c["title"] if c.get("title") else ""}</div>'
+        for i, c in enumerate(clips))
+    if j["status"] == "paused":
+        links += '<div class=err>needs a scoring decision (no LLM key)</div>'
+    return (f'<tr><td>{j["id"]}<td>{j["url"][:48]}{err}<td>{j["engine"]}'
+            f'<td class={j["status"]}>{j["status"]}<td>{links}</tr>')
+
 
 @app.get("/", response_class=HTMLResponse)
 def index():
@@ -42,7 +55,8 @@ async def submit(request: Request):
     if not url:
         return JSONResponse({"error": "url required"}, status_code=400)
     end = f.get("end_s")
-    create_job(url, float(f.get("start_s") or 0), float(end) if end else None)
+    create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
+               engine=f.get("engine") or "raw")
     return RedirectResponse("/", status_code=303)
 
 @app.get("/jobs/{job_id}")
@@ -50,12 +64,13 @@ def status(job_id: int):
     j = get_job(job_id)
     return JSONResponse(dict(j) if j else {"error": "not found"}, status_code=200 if j else 404)
 
-@app.get("/download/{job_id}")
-def download(job_id: int):
+@app.get("/download/{job_id}/{idx}")
+def download(job_id: int, idx: int):
     j = get_job(job_id)
-    if not j or not j["out_path"]:
+    clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
+    if idx >= len(clips) or not clips[idx].get("file"):
         return JSONResponse({"error": "not ready"}, status_code=404)
-    return FileResponse(j["out_path"], filename=f"clipable-{job_id}.mp4")
+    return FileResponse(clips[idx]["file"], filename=f"clipable-{job_id}-{idx+1}.mp4")
 
 @app.get("/healthz")
 def healthz():

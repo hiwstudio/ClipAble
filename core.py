@@ -33,11 +33,21 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, id);
 """
 
+MIGRATIONS = [
+    ("engine", "TEXT NOT NULL DEFAULT 'raw'"),
+    ("clips_json", "TEXT"),
+]
+
+
 def db():
     c = sqlite3.connect(DB, timeout=30, isolation_level=None)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
     c.executescript(SCHEMA)
+    have = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
+    for col, ddl in MIGRATIONS:          # ponytail: additive only, no migration tool
+        if col not in have:
+            c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {ddl}")
     return c
 
 def log(job_id, stage, msg=""):
@@ -109,10 +119,10 @@ def probe(path):
     return (int(nums[0]) if nums else 0), (nums[1] if len(nums) > 1 else 0.0)
 
 
-def create_job(url, start_s=0.0, end_s=None):
+def create_job(url, start_s=0.0, end_s=None, engine="raw"):
     c = db()
-    cur = c.execute("INSERT INTO jobs(url,start_s,end_s,created_at) VALUES(?,?,?,?)",
-                    (url, start_s, end_s, time.time()))
+    cur = c.execute("INSERT INTO jobs(url,start_s,end_s,engine,created_at) VALUES(?,?,?,?,?)",
+                    (url, start_s, end_s, engine, time.time()))
     return cur.lastrowid
 
 def get_job(job_id):
