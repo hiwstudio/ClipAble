@@ -19,6 +19,20 @@ Can we acquire reliably from a server, and at what cost per clip?
 Run the second form on the cloud box. The gap between those two success rates is the
 number that decides whether this is a product or a demo.
 
+## Engines
+
+`engines.py` holds a dict of them. An engine takes a job and returns clips; how it gets
+the media is its own business.
+
+| engine | what it does | acquisition |
+|---|---|---|
+| `raw` | plain time-range cut | ClipAble downloads the full source |
+| `clipinn` | rubric-scored 9:16 clips, burned-in subtitles, hooks, titles | the engine downloads only the segments it picked |
+
+clipinn lives at `C:\Users\ALLTRON\content\creathor\clipinn` (override with `CLIPINN_ROOT`).
+It returns `paused` when it needs a human scoring decision -- a product state the UI
+shows, not a failure.
+
 ## Files
 
 | file | role |
@@ -27,6 +41,7 @@ number that decides whether this is a product or a demo.
 | `worker.py` | claims one job, runs it, records every stage, requeues orphans on restart |
 | `app.py` | one page + JSON API + `/healthz` |
 | `acqtest.py` | acquisition reliability harness |
+| `engines.py` | the engine registry: raw and clipinn |
 | `test_core.py` | offline check for clip accuracy and the queue |
 
 ## Deliberate omissions
