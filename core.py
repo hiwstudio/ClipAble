@@ -92,6 +92,18 @@ def clip(src, out, start_s=0.0, end_s=None, timeout=900):
         raise RuntimeError(f"clip failed: {err[-1200:]}")
     return out
 
+def probe(path):
+    """(height, duration) of a media file. A 'successful' download that is 360p is not
+    a usable clip source, so acquisition has to report quality, not just bytes."""
+    d, n = os.path.split(FFMPEG)
+    ff = os.path.join(d, n.replace("ffmpeg", "ffprobe")) if d else "ffprobe"
+    rc, out = run([ff, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                   "stream=height", "-show_entries", "format=duration",
+                   "-of", "default=nw=1:nk=1", str(path)], 120)
+    nums = [float(x) for x in out.split() if x.replace(".", "", 1).isdigit()]
+    return (int(nums[0]) if nums else 0), (nums[1] if len(nums) > 1 else 0.0)
+
+
 def create_job(url, start_s=0.0, end_s=None):
     c = db()
     cur = c.execute("INSERT INTO jobs(url,start_s,end_s,created_at) VALUES(?,?,?,?)",
