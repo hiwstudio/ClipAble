@@ -97,9 +97,14 @@ def probe(path):
     a usable clip source, so acquisition has to report quality, not just bytes."""
     d, n = os.path.split(FFMPEG)
     ff = os.path.join(d, n.replace("ffmpeg", "ffprobe")) if d else "ffprobe"
-    rc, out = run([ff, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                   "stream=height", "-show_entries", "format=duration",
-                   "-of", "default=nw=1:nk=1", str(path)], 120)
+    # ponytail: telemetry never fails the job. A missing ffprobe once turned a working
+    # download into a reported acquisition failure and corrupted the whole measurement.
+    try:
+        rc, out = run([ff, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                       "stream=height", "-show_entries", "format=duration",
+                       "-of", "default=nw=1:nk=1", str(path)], 120)
+    except Exception:
+        return 0, 0.0
     nums = [float(x) for x in out.split() if x.replace(".", "", 1).isdigit()]
     return (int(nums[0]) if nums else 0), (nums[1] if len(nums) > 1 else 0.0)
 
