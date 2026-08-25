@@ -1,0 +1,6 @@
+media/
+clipable.db*
+acqtest-results-*.json
+acqtest-baseline.log
+oneurl.txt
+__pycache__/

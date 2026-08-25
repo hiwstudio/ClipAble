@@ -1,0 +1,48 @@
+# ClipAble — step 1 slice
+
+Vertical slice only: `URL → job → download → clip → download link`.
+No accounts, no editor, no captions, no credits. Those come after acquisition is proven.
+
+## Run
+
+    py -m uvicorn app:app --port 8000     # web UI at http://127.0.0.1:8000
+    py worker.py                          # separate terminal: the job runner
+    py test_core.py                       # offline self-check (no network)
+
+## The step-1 question
+
+Can we acquire reliably from a server, and at what cost per clip?
+
+    py acqtest.py urls.txt                            # laptop baseline
+    COOKIES_FROM_BROWSER= py acqtest.py urls.txt      # what a cloud box actually sees
+
+Run the second form on the cloud box. The gap between those two success rates is the
+number that decides whether this is a product or a demo.
+
+## Files
+
+| file | role |
+|---|---|
+| `core.py` | job store (SQLite), `acquire()`, `clip()`, pinned ffmpeg |
+| `worker.py` | claims one job, runs it, records every stage, requeues orphans on restart |
+| `app.py` | one page + JSON API + `/healthz` |
+| `acqtest.py` | acquisition reliability harness |
+| `test_core.py` | offline check for clip accuracy and the queue |
+
+## Deliberate omissions
+
+- One worker, SQLite claim. Postgres `SKIP LOCKED` when a second worker exists.
+- Clips always re-encode: stream copy snapped starts to the previous keyframe.
+- No auth, no rate limit, no storage cleanup. Not public-facing yet.
+
+## Zero-cost path
+
+Measured 2026-08-23: this machine's home IP pulls YouTube 3/3 with no cookies at all.
+That residential IP is the scarce asset — the thing competitors pay proxy vendors for.
+
+The worker *polls* the job table, so it does not need an inbound port or a public
+address. It can run on the home machine while the web UI runs on a free tier, and
+acquisition happens from the IP that is not blocked. No proxies, no server bill.
+
+Ceiling, stated honestly: it scales to one machine's bandwidth and stays up only while
+that machine is on. That is a launch, not a business. Revisit when paying users exist.
