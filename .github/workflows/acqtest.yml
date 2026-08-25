@@ -1,0 +1,28 @@
+# Free datacenter-IP acquisition measurement. GitHub's runners are Azure boxes, so this
+# answers the step-1 question at zero cost: what does YouTube do to a server IP with no
+# cookies? Runs on demand and daily, because the answer changes week to week.
+name: acqtest
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -U yt-dlp
+      - name: acquire from a datacenter IP, no cookies
+        env:
+          COOKIES_FROM_BROWSER: ""      # the whole point: no cookie crutch exists here
+          PYTHONUNBUFFERED: "1"
+        run: python acqtest.py urls.txt || true   # a 0% result is data, not a build failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acqtest-results
+          path: acqtest-results-*.json
