@@ -35,6 +35,15 @@ number that decides whether this is a product or a demo.
 - Clips always re-encode: stream copy snapped starts to the previous keyframe.
 - No auth, no rate limit, no storage cleanup. Not public-facing yet.
 
+## Measured answer to the step-1 question (2026-08-25)
+
+    home residential IP : 3/3, no cookies, 1080p
+    datacenter IP       : 1/3, "Sign in to confirm you're not a bot" on the rest
+
+Same two URLs failed on every repeat, same one succeeded at full 1080p. The gating is
+per-video, not a random rate limit -- which is worse, because a user pastes one specific
+URL and expects that one to work.
+
 ## Zero-cost path
 
 Measured 2026-08-23: this machine's home IP pulls YouTube 3/3 with no cookies at all.
