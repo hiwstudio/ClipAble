@@ -14,6 +14,11 @@ CLIPINN_ROOT = Path(os.environ.get(
     "CLIPINN_ROOT", r"C:\Users\ALLTRON\content\creathor\clipinn"))
 
 
+# ponytail: a free OpenRouter model by default - selection must cost nothing to run.
+# Override with CLIPABLE_LLM_MODEL once better moment-picking is worth paying for.
+LLM_MODEL = os.environ.get("CLIPABLE_LLM_MODEL", "minimax/minimax-m3:free")
+
+
 def raw(job, workdir):
     """Plain time-range cut. No selection, no captions — the honest baseline."""
     src, method = acquire(job["url"], workdir)
@@ -30,6 +35,13 @@ def clipinn(job, workdir):
     Returns paused=True when the engine needs a human decision (no LLM key ->
     moments must be scored by hand). That is a real product state, not a failure.
     """
+    # clipinn auto-detects CLAUDECODE=1 and switches to operator mode, where it pauses
+    # and waits for Claude Code to score by hand. A worker started from a Claude Code
+    # session inherits that var and silently stops being a server. Must be set BEFORE
+    # clipinn.config is imported - it reads env at import time.
+    os.environ["AGENT_OPERATOR"] = "0"
+    os.environ.setdefault("LLM_MODEL", LLM_MODEL)
+
     if str(CLIPINN_ROOT) not in sys.path:
         sys.path.insert(0, str(CLIPINN_ROOT))
     from clipinn import pipeline, config
@@ -42,7 +54,10 @@ def clipinn(job, workdir):
     clips = []
     if manifest.exists():
         data = json.loads(manifest.read_text(encoding="utf-8"))
-        clips = [{"file": c.get("file"), "duration_s": c.get("duration_s"),
+        # clipinn writes file paths relative to its project dir; ClipAble serves them
+        # from anywhere, so resolve them here rather than at every read site.
+        clips = [{"file": str((pdir / c["file"]).resolve()) if c.get("file") else None,
+                  "duration_s": c.get("duration_s"),
                   "score": c.get("score"), "title": c.get("suggested_title", ""),
                   "hook": c.get("hook_text", ""), "caption": c.get("caption", ""),
                   "hashtags": c.get("hashtags", [])} for c in data.get("clips", [])]
