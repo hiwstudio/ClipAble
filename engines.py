@@ -60,7 +60,10 @@ def clipinn(job, workdir):
                   "duration_s": c.get("duration_s"),
                   "score": c.get("score"), "title": c.get("suggested_title", ""),
                   "hook": c.get("hook_text", ""), "caption": c.get("caption", ""),
-                  "hashtags": c.get("hashtags", [])} for c in data.get("clips", [])]
+                  "hashtags": c.get("hashtags", []),
+                  "title_supported": c.get("title_supported"),
+                  "title_problem": c.get("title_problem", "")}
+                 for c in data.get("clips", [])]
     return {"acq_method": "clipinn", "src_bytes": None,
             "paused": not completed, "project_dir": str(pdir), "clips": clips}
 

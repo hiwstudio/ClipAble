@@ -41,6 +41,20 @@ def test_queue():
     n = c.execute("UPDATE jobs SET status='queued' WHERE status='running'").rowcount
     assert n == 1, "orphan recovery must requeue running jobs"
 
+
+
+def test_title_flag():
+    """A flagged title must be visible in the UI; an unchecked one must not read as OK."""
+    import app
+    assert "not supported" in app._title_flag(
+        {"title_supported": False, "title_problem": "invents a ban"})
+    assert "invents a ban" in app._title_flag(
+        {"title_supported": False, "title_problem": "invents a ban"})
+    assert app._title_flag({"title_supported": True}) == ""
+    assert "unverified" in app._title_flag({"title_supported": None})
+    assert app._title_flag({}) == ""          # engines that carry no verdict stay quiet
+
+
 if __name__ == "__main__":
-    test_clip(); test_queue()
+    test_clip(); test_queue(); test_title_flag()
     print("OK")

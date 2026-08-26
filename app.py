@@ -13,7 +13,8 @@ PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
 <style>body{font:15px system-ui;max-width:820px;margin:40px auto;padding:0 16px}
 input,button{font:inherit;padding:8px}input[name=url]{width:100%%}
 table{width:100%%;border-collapse:collapse;margin-top:24px}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd}
-.failed{color:#b00}.done{color:#070}.err{font-size:12px;color:#b00}</style>
+.failed{color:#b00}.done{color:#070}.err{font-size:12px;color:#b00}
+.warn{font-size:12px;color:#a15c00;background:#fff6e5;padding:4px 6px;border-radius:4px;margin:2px 0}</style>
 <h2>ClipAble</h2>
 <form method=post action=/jobs>
 <p><input name=url placeholder="https://www.youtube.com/watch?v=..." required></p>
@@ -26,6 +27,16 @@ start <input name=start_s value=0 size=6> end <input name=end_s value=30 size=6>
 <table><tr><th>#<th>url<th>engine<th>status<th>clips</tr>%s</table>
 <script>setTimeout(()=>location.reload(),3000)</script>"""
 
+def _title_flag(c):
+    """A generated title that asserts something the clip never said must not look
+    ready to post. Unchecked is shown too — silence would read as approval."""
+    if c.get("title_supported") is False:
+        return f'<div class=warn><b>title not supported by the clip</b> — {c.get("title_problem","")}</div>'
+    if c.get("title_supported") is None and "title_supported" in c:
+        return '<div class=warn>title unverified</div>'
+    return ""
+
+
 def row(j):
     err = f'<div class=err>{(j["error"] or "")[:200]}</div>' if j["error"] else ""
     clips = json.loads(j["clips_json"]) if j["clips_json"] else []
@@ -33,7 +44,8 @@ def row(j):
         f'<div><a href="/download/{j["id"]}/{i}">clip {i+1}</a>'
         f' {c.get("duration_s") or "?"}s'
         f'{" score " + str(c["score"]) if c.get("score") else ""}'
-        f'{" — " + c["title"] if c.get("title") else ""}</div>'
+        f'{" — " + c["title"] if c.get("title") else ""}'
+        f'{_title_flag(c)}</div>'
         for i, c in enumerate(clips))
     if j["status"] == "paused":
         links += '<div class=err>needs a scoring decision (no LLM key)</div>'
