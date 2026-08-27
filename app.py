@@ -1,13 +1,47 @@
 """ClipAble slice UI+API. Deliberately one ugly page — the design pass comes after
 step 1 proves acquisition works. Run: py -m uvicorn app:app --reload --port 8000"""
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, JSONResponse, Response
+import base64
 import json
+import os
+import secrets
 from urllib.parse import parse_qsl
 
 from core import db, create_job, get_job
 
 app = FastAPI(title="ClipAble")
+
+PASSWORD = os.environ.get("CLIPABLE_PASSWORD", "")
+LOCAL = {"127.0.0.1", "::1", "localhost"}
+
+
+@app.middleware("http")
+async def require_password(request, call_next):
+    """This app runs on a home machine and a tunnel points the internet at it.
+
+    Without a password, anyone with the URL can queue jobs that burn this machine's
+    CPU and bandwidth. So: no password set means LOCAL ONLY. Refusing is the correct
+    behaviour — quietly serving the world because a config value was missing is the
+    exact silent-fallback that has bitten this project three times already.
+    """
+    host = (request.client.host if request.client else "")
+    if not PASSWORD:
+        if host not in LOCAL:
+            return Response("set CLIPABLE_PASSWORD to accept remote requests",
+                            status_code=403)
+        return await call_next(request)
+    header = request.headers.get("authorization", "")
+    supplied = ""
+    if header.startswith("Basic "):
+        try:
+            supplied = base64.b64decode(header[6:]).decode("utf-8", "replace").partition(":")[2]
+        except Exception:
+            supplied = ""
+    if not secrets.compare_digest(supplied, PASSWORD):
+        return Response("unauthorized", status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="ClipAble"'})
+    return await call_next(request)
 
 PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
 <style>body{font:15px system-ui;max-width:820px;margin:40px auto;padding:0 16px}
