@@ -59,6 +59,25 @@ Same two URLs failed on every repeat, same one succeeded at full 1080p. The gati
 per-video, not a random rate limit -- which is worse, because a user pastes one specific
 URL and expects that one to work.
 
+## Serving it from this machine
+
+The worker has to run here anyway — the residential IP is what YouTube answers. So the
+web tier stays here too and a tunnel points the internet at it. Three terminals:
+
+    $env:CLIPABLE_PASSWORD = "<pick one>"
+    py -m uvicorn app:app --port 8000            # 1. web
+    py worker.py                                 # 2. jobs
+    cloudflared tunnel --url http://localhost:8000   # 3. public HTTPS URL
+
+The tunnel prints a https://<random>.trycloudflare.com URL. Log in with an EMPTY
+username and that password.
+
+Without CLIPABLE_PASSWORD the app answers only 127.0.0.1 and returns 403 to everything
+else — a missing password must never mean "serve the world".
+
+The quick tunnel's URL changes every restart. A free Cloudflare account gets a stable
+named tunnel; worth doing once this is more than a demo.
+
 ## Zero-cost path
 
 Measured 2026-08-23: this machine's home IP pulls YouTube 3/3 with no cookies at all.
