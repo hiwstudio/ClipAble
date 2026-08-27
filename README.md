@@ -64,19 +64,24 @@ URL and expects that one to work.
 The worker has to run here anyway — the residential IP is what YouTube answers. So the
 web tier stays here too and a tunnel points the internet at it. Three terminals:
 
-    $env:CLIPABLE_PASSWORD = "<pick one>"
-    py -m uvicorn app:app --port 8000            # 1. web
-    py worker.py                                 # 2. jobs
-    cloudflared tunnel --url http://localhost:8000   # 3. public HTTPS URL
+Permanent URL: **https://clipable.tail72cd86.ts.net** (Tailscale Funnel, free, survives
+reboots). The funnel is already configured and restarts with Tailscale; only these two
+need starting:
 
-The tunnel prints a https://<random>.trycloudflare.com URL. Log in with an EMPTY
-username and that password.
+    $env:CLIPABLE_PASSWORD = Get-Content .clipable_password
+    py -m uvicorn app:app --port 8000     # 1. web  (funnel proxies to this port)
+    py worker.py                          # 2. jobs
 
-Without CLIPABLE_PASSWORD the app answers only 127.0.0.1 and returns 403 to everything
-else — a missing password must never mean "serve the world".
+Log in with an EMPTY username and the password in `.clipable_password` (gitignored).
 
-The quick tunnel's URL changes every restart. A free Cloudflare account gets a stable
-named tunnel; worth doing once this is more than a demo.
+The password is MANDATORY — with none set the app returns 503 and serves nothing. There
+is deliberately no "localhost is trusted" exemption: the funnel proxies from 127.0.0.1,
+so trusting localhost would wave the whole internet through.
+
+Funnel controls:
+
+    tailscale funnel status
+    tailscale funnel --https=443 off      # take it off the internet
 
 ## Zero-cost path
 

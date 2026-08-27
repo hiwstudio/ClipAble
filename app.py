@@ -13,24 +13,18 @@ from core import db, create_job, get_job
 app = FastAPI(title="ClipAble")
 
 PASSWORD = os.environ.get("CLIPABLE_PASSWORD", "")
-LOCAL = {"127.0.0.1", "::1", "localhost"}
 
 
 @app.middleware("http")
 async def require_password(request, call_next):
-    """This app runs on a home machine and a tunnel points the internet at it.
-
-    Without a password, anyone with the URL can queue jobs that burn this machine's
-    CPU and bandwidth. So: no password set means LOCAL ONLY. Refusing is the correct
-    behaviour — quietly serving the world because a config value was missing is the
-    exact silent-fallback that has bitten this project three times already.
+    """A password is mandatory. No host-based exemption — a tunnel makes every
+    remote request arrive from 127.0.0.1, so "trust localhost" would wave the whole
+    internet through the moment a proxy sits in front. Local dev sets the variable
+    too; that costs one env var and removes an entire class of mistake.
     """
-    host = (request.client.host if request.client else "")
     if not PASSWORD:
-        if host not in LOCAL:
-            return Response("set CLIPABLE_PASSWORD to accept remote requests",
-                            status_code=403)
-        return await call_next(request)
+        return Response("CLIPABLE_PASSWORD is not set; refusing to serve",
+                        status_code=503)
     header = request.headers.get("authorization", "")
     supplied = ""
     if header.startswith("Basic "):
@@ -42,6 +36,7 @@ async def require_password(request, call_next):
         return Response("unauthorized", status_code=401,
                         headers={"WWW-Authenticate": 'Basic realm="ClipAble"'})
     return await call_next(request)
+
 
 PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
 <style>body{font:15px system-ui;max-width:820px;margin:40px auto;padding:0 16px}
