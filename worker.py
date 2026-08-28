@@ -6,6 +6,7 @@ worker exists — the claim is the only thing that changes.
 import json, socket, sys, time, traceback
 from core import db, MEDIA, log
 from engines import ENGINES
+import notify
 
 MAX_ATTEMPTS = 2
 
@@ -51,6 +52,9 @@ def process(c, job):
                json.dumps(clips), clips[0]["file"] if clips else None,
                time.time(), jid))
     log(jid, status, f"{len(clips)} clip(s) in {time.time()-t0:.0f}s")
+    if status == "done":
+        notify.send(notify.job_message(job, clips, details=bool(job["notify_details"])),
+                    chat_id=job["telegram_chat_id"])
 
 
 def main():
@@ -70,6 +74,12 @@ def main():
             c.execute("UPDATE jobs SET status=?,error=?,finished_at=? WHERE id=?",
                       ("queued" if requeue else "failed", str(e)[:2000], time.time(), job["id"]))
             log(job["id"], "failed" if not requeue else "retrying", str(e)[:300])
+            if not requeue:
+                notify.send("\n".join([
+                    f"🛑 <b>ClipAble</b>: job {job['id']} FAILED",
+                    notify._escape(job["url"])[:120],
+                    notify._escape(str(e))[:300],
+                ]), chat_id=job["telegram_chat_id"])
             traceback.print_exc()
 
 if __name__ == "__main__":

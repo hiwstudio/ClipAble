@@ -36,6 +36,10 @@ CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, id);
 MIGRATIONS = [
     ("engine", "TEXT NOT NULL DEFAULT 'raw'"),
     ("clips_json", "TEXT"),
+    # The seam for per-user notifications: a job notifies its own chat when it has
+    # one, else the default. Accounts and a connect button are the missing pieces.
+    ("telegram_chat_id", "TEXT"),
+    ("notify_details", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -119,10 +123,12 @@ def probe(path):
     return (int(nums[0]) if nums else 0), (nums[1] if len(nums) > 1 else 0.0)
 
 
-def create_job(url, start_s=0.0, end_s=None, engine="raw"):
+def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False):
     c = db()
-    cur = c.execute("INSERT INTO jobs(url,start_s,end_s,engine,created_at) VALUES(?,?,?,?,?)",
-                    (url, start_s, end_s, engine, time.time()))
+    cur = c.execute(
+        "INSERT INTO jobs(url,start_s,end_s,engine,notify_details,created_at)"
+        " VALUES(?,?,?,?,?,?)",
+        (url, start_s, end_s, engine, int(notify_details), time.time()))
     return cur.lastrowid
 
 def get_job(job_id):

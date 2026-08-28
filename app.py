@@ -57,6 +57,7 @@ input,button,select{font-size:16px}}</style>
 <option value=raw>raw — plain time range</option></select>
 start <input name=start_s value=0 size=6> end <input name=end_s value=30 size=6> s
 <button>Clip</button></p>
+<p><label><input type=checkbox name=notify_details value=1> Telegram: include titles, captions and hashtags</label></p>
 <p style="color:#666;font-size:13px">raw uses the start/end seconds. clipinn ignores them and picks its own moments.</p></form>
 <table><thead><tr><th>#<th>url<th>engine<th>status<th>clips</tr></thead>
 <tbody id=rows>%s</tbody></table>
@@ -123,7 +124,8 @@ async def submit(request: Request):
         return JSONResponse({"error": "url required"}, status_code=400)
     end = f.get("end_s")
     create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
-               engine=f.get("engine") or "raw")
+               engine=f.get("engine") or "raw",
+               notify_details=bool(f.get("notify_details")))
     return RedirectResponse("/", status_code=303)
 
 @app.get("/jobs/{job_id}")
