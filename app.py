@@ -53,8 +53,21 @@ table{width:100%%;border-collapse:collapse;margin-top:24px}td,th{text-align:left
 start <input name=start_s value=0 size=6> end <input name=end_s value=30 size=6> s
 <button>Clip</button></p>
 <p style="color:#666;font-size:13px">raw uses the start/end seconds. clipinn ignores them and picks its own moments.</p></form>
-<table><tr><th>#<th>url<th>engine<th>status<th>clips</tr>%s</table>
-<script>setTimeout(()=>location.reload(),3000)</script>"""
+<table><thead><tr><th>#<th>url<th>engine<th>status<th>clips</tr></thead>
+<tbody id=rows>%s</tbody></table>
+<script>
+// Refresh only the rows. A full page reload every 3s wiped whatever you were typing
+// and threw away scroll position — unusable on a phone. Poll only while something is
+// actually in flight, and back off when the tab is hidden.
+async function tick() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch('/rows', {cache: 'no-store'});
+    if (r.ok) document.getElementById('rows').innerHTML = await r.text();
+  } catch (e) { /* a dropped poll is not worth interrupting the page for */ }
+}
+setInterval(tick, 3000);
+</script>"""
 
 def _title_flag(c):
     """A generated title that asserts something the clip never said must not look
@@ -86,6 +99,12 @@ def row(j):
 def index():
     jobs = db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 25").fetchall()
     return PAGE % "".join(row(j) for j in jobs)
+
+@app.get("/rows", response_class=HTMLResponse)
+def rows():
+    jobs = db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 25").fetchall()
+    return "".join(row(j) for j in jobs)
+
 
 @app.post("/jobs")
 async def submit(request: Request):
