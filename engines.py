@@ -14,9 +14,11 @@ CLIPINN_ROOT = Path(os.environ.get(
     "CLIPINN_ROOT", r"C:\Users\ALLTRON\content\creathor\clipinn"))
 
 
-# ponytail: a free OpenRouter model by default - selection must cost nothing to run.
-# Override with CLIPABLE_LLM_MODEL once better moment-picking is worth paying for.
-LLM_MODEL = os.environ.get("CLIPABLE_LLM_MODEL", "minimax/minimax-m3:free")
+# Scoring model. clipinn scores every candidate in its own call - a measured job was
+# 168 candidates, ~160k prompt tokens - so the per-token price matters more than the
+# sticker price suggests. v4-flash works out at roughly $0.02 per job.
+# Set CLIPABLE_LLM_MODEL to minimax/minimax-m3:free to go back to zero cost.
+LLM_MODEL = os.environ.get("CLIPABLE_LLM_MODEL", "deepseek/deepseek-v4-flash")
 
 
 def raw(job, workdir):
