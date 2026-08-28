@@ -3,11 +3,26 @@
 ponytail: single worker, SQLite claim. Move to Postgres SKIP LOCKED when a second
 worker exists — the claim is the only thing that changes.
 """
-import json, time, traceback
+import json, socket, sys, time, traceback
 from core import db, MEDIA, log
 from engines import ENGINES
 
 MAX_ATTEMPTS = 2
+
+# ponytail: single-instance via a bound port, not a pidfile — the OS releases it when
+# the process dies, however it dies, so there is no stale lock to clean up. Two workers
+# on one SQLite claim is a real race, and I have started duplicates twice by hand.
+_LOCK_PORT = 47653
+
+
+def claim_singleton():
+    lock = socket.socket()
+    try:
+        lock.bind(("127.0.0.1", _LOCK_PORT))
+    except OSError:
+        print("another worker is already running - exiting", flush=True)
+        sys.exit(0)
+    return lock  # must stay referenced for the whole process lifetime
 
 def claim(c):
     c.execute("BEGIN IMMEDIATE")
@@ -39,6 +54,7 @@ def process(c, job):
 
 
 def main():
+    _lock = claim_singleton()
     c = db()
     # crash recovery: a worker that died mid-job left its row 'running'
     n = c.execute("UPDATE jobs SET status='queued',stage='queued' WHERE status='running'").rowcount

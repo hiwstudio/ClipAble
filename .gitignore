@@ -5,3 +5,4 @@ acqtest-baseline.log
 oneurl.txt
 __pycache__/
 .clipable_password
+logs/
