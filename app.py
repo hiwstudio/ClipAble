@@ -43,7 +43,12 @@ PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
 input,button{font:inherit;padding:8px}input[name=url]{width:100%%}
 table{width:100%%;border-collapse:collapse;margin-top:24px}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd}
 .failed{color:#b00}.done{color:#070}.err{font-size:12px;color:#b00}
-.warn{font-size:12px;color:#a15c00;background:#fff6e5;padding:4px 6px;border-radius:4px;margin:2px 0}</style>
+.warn{font-size:12px;color:#a15c00;background:#fff6e5;padding:4px 6px;border-radius:4px;margin:2px 0}
+.clip{padding:7px 0;border-bottom:1px solid #eee}.clip a{margin-right:12px;font-size:16px}
+.meta{color:#777;font-size:12px}.t{font-size:13px;margin-top:2px}
+@media(max-width:600px){body{margin:12px auto}td,th{padding:4px;font-size:13px}
+input,button,select{font-size:16px}}</style>
+<meta name=viewport content="width=device-width,initial-scale=1">
 <h2>ClipAble</h2>
 <form method=post action=/jobs>
 <p><input name=url placeholder="https://www.youtube.com/watch?v=..." required></p>
@@ -83,10 +88,12 @@ def row(j):
     err = f'<div class=err>{(j["error"] or "")[:200]}</div>' if j["error"] else ""
     clips = json.loads(j["clips_json"]) if j["clips_json"] else []
     links = "".join(
-        f'<div><a href="/download/{j["id"]}/{i}">clip {i+1}</a>'
-        f' {c.get("duration_s") or "?"}s'
-        f'{" score " + str(c["score"]) if c.get("score") else ""}'
-        f'{" — " + c["title"] if c.get("title") else ""}'
+        f'<div class=clip>'
+        f'<a href="/download/{j["id"]}/{i}?inline=1">&#9654; play</a> '
+        f'<a href="/download/{j["id"]}/{i}">&#11015; save</a> '
+        f'<span class=meta>{c.get("duration_s") or "?"}s'
+        f'{" · score " + str(c["score"]) if c.get("score") else ""}</span>'
+        f'{"<div class=t>" + c["title"] + "</div>" if c.get("title") else ""}'
         f'{_title_flag(c)}</div>'
         for i, c in enumerate(clips))
     if j["status"] == "paused":
@@ -125,12 +132,20 @@ def status(job_id: int):
     return JSONResponse(dict(j) if j else {"error": "not found"}, status_code=200 if j else 404)
 
 @app.get("/download/{job_id}/{idx}")
-def download(job_id: int, idx: int):
+def download(job_id: int, idx: int, inline: int = 0):
+    """inline=1 plays in the browser; otherwise it downloads.
+
+    On a phone, an attachment lands in Files and stops there. Playing it inline lets
+    you long-press and save straight to Photos, which is what you actually want.
+    """
     j = get_job(job_id)
     clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
     if idx >= len(clips) or not clips[idx].get("file"):
         return JSONResponse({"error": "not ready"}, status_code=404)
-    return FileResponse(clips[idx]["file"], filename=f"clipable-{job_id}-{idx+1}.mp4")
+    path = clips[idx]["file"]
+    if inline:
+        return FileResponse(path, media_type="video/mp4")
+    return FileResponse(path, filename=f"clipable-{job_id}-{idx+1}.mp4")
 
 @app.get("/healthz")
 def healthz():
