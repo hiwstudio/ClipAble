@@ -6,3 +6,4 @@ oneurl.txt
 __pycache__/
 .clipable_password
 logs/
+.env

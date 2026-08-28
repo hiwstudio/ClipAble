@@ -14,10 +14,30 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-try:
-    import alltron_env  # noqa: F401  - loads ~/.env, the machine-wide key store
-except Exception:
-    pass
+ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
+
+def _load_env():
+    """ClipAble's bot belongs to ClipAble, so its token lives in this project's .env,
+    not in the machine-wide ~/.env. A key that only one project uses should not be
+    readable by every script on the box.
+
+    ponytail: six lines instead of python-dotenv. Existing environment always wins,
+    so a deployment can override without editing the file.
+    """
+    try:
+        with open(ENV_FILE, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                os.environ.setdefault(k.strip(), v.strip())
+    except FileNotFoundError:
+        pass
+
+
+_load_env()
 
 API = "https://api.telegram.org/bot{token}/sendMessage"
 LIMIT = 4096          # Telegram's hard cap on a single message
