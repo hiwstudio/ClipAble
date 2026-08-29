@@ -70,10 +70,13 @@ def test_style_picker():
     """Every engine style must be offered, and exactly one preselected."""
     import app, engines
     html = app.style_picker("face")
-    names = [n for n, _, _ in engines.available_styles()]
+    # "original" is offered as a FORMAT, not as a 9:16 layout - the picker is only
+    # the vertical layouts.
+    names = [n for n, _, _ in engines.available_styles() if n != "original"]
     assert names, "engine reported no styles at all"
     for n in names:
         assert f'value="{n}"' in html, f"style {n} missing from the picker"
+    assert 'value="original"' not in html, "original is a format, not a layout"
     assert html.count(" checked") == 1, "exactly one style must start selected"
     assert 'value="face" checked' in html, "the selected style must be the one asked for"
 
@@ -95,6 +98,33 @@ def test_restyle_job():
 
 
 
+def test_smart_zones():
+    """Auto placement must follow the layout's geometry, not one fixed guess."""
+    import types
+    import engines
+    assert engines.smart_zones("split")["captions"] == "middle",         "split puts video in the TOP half - a top caption would cover it"
+    assert engines.smart_zones("blur")["captions"] == "top",         "blur leaves a blurred band up top that a caption fits inside"
+    for st in ("blur", "split", "center", "face", "original"):
+        z = engines.smart_zones(st)
+        assert z["captions"] != z["subtitles"], f"{st} would stack both layers"
+
+    # auto applies only when unset; an explicit choice wins, even a poor one
+    cfg = types.SimpleNamespace(
+        CAPTION_POSITION=None, SUBTITLE_POSITION=None, SUB_STYLE="word", MAX_CLIPS=10,
+        MIN_SCORE=6.5, MIN_CLIP_SECONDS=30, MAX_CLIP_SECONDS=180,
+        OUT_WIDTH=1080, OUT_HEIGHT=1920, validate=lambda: None)
+    fonts = types.SimpleNamespace(apply_font=lambda n: None)
+    engines._PRISTINE.clear()
+    base = {k: None for k in ("captions_pos", "subtitles_pos", "sub_style", "font",
+                              "max_clips", "min_score", "clip_min_s", "clip_max_s")}
+    engines.apply_options({**base, "style": "split"}, cfg, fonts)
+    assert cfg.CAPTION_POSITION == "middle", "split did not get its smart default"
+    engines.apply_options({**base, "style": "split", "captions_pos": "top"}, cfg, fonts)
+    assert cfg.CAPTION_POSITION == "top", "an explicit zone must override auto"
+    engines.apply_options({**base, "style": "split", "captions_pos": "off"}, cfg, fonts)
+    assert cfg.CAPTION_POSITION is None, "off must mean no caption, not auto"
+
+
 def test_options_reach_the_engine():
     """Options must land on clipinn's config, and a zone clash must be refused."""
     import types
@@ -103,13 +133,13 @@ def test_options_reach_the_engine():
     cfg = types.SimpleNamespace(
         CAPTION_POSITION=None, SUBTITLE_POSITION=None, SUB_STYLE="word",
         MAX_CLIPS=10, MIN_SCORE=6.5, MIN_CLIP_SECONDS=30, MAX_CLIP_SECONDS=180,
-        validate=lambda: None)
+        OUT_WIDTH=1080, OUT_HEIGHT=1920, validate=lambda: None)
     applied = []
     fake_fonts = types.SimpleNamespace(apply_font=lambda n: applied.append(n))
 
     job = {"captions_pos": "top", "subtitles_pos": "bottom", "sub_style": "phrase",
            "font": "Impact", "max_clips": 3, "min_score": 7.5,
-           "clip_min_s": 20, "clip_max_s": 60}
+           "clip_min_s": 20, "clip_max_s": 60, "style": "blur"}
     engines.apply_options(job, cfg, fake_fonts)
     assert (cfg.CAPTION_POSITION, cfg.SUBTITLE_POSITION) == ("top", "bottom")
     assert cfg.SUB_STYLE == "phrase" and applied == ["Impact"]
@@ -135,16 +165,19 @@ def test_options_reach_the_engine():
     fresh = types.SimpleNamespace(
         CAPTION_POSITION=None, SUBTITLE_POSITION=None, SUB_STYLE="word",
         MAX_CLIPS=10, MIN_SCORE=6.5, MIN_CLIP_SECONDS=30, MAX_CLIP_SECONDS=180,
-        validate=lambda: None)
-    engines.apply_options(job, fresh, fake_fonts)          # job 1 sets everything
-    assert fresh.MAX_CLIPS == 3 and fresh.CAPTION_POSITION == "top"
-    engines.apply_options({k: None for k in job}, fresh, fake_fonts)   # job 2 sets none
+        OUT_WIDTH=1080, OUT_HEIGHT=1920, validate=lambda: None)
+    # job 1 picks a zone that is NOT the smart default, so a leak is distinguishable
+    engines.apply_options({**job, "captions_pos": "middle"}, fresh, fake_fonts)
+    assert fresh.MAX_CLIPS == 3 and fresh.CAPTION_POSITION == "middle"
+    job2 = {k: None for k in job}
+    job2["style"] = "blur"
+    engines.apply_options(job2, fresh, fake_fonts)          # job 2 sets nothing
     assert fresh.MAX_CLIPS == 10, "options leaked from the previous job"
-    assert fresh.CAPTION_POSITION is None, "caption zone leaked from the previous job"
+    assert fresh.CAPTION_POSITION == "top",         "an unset zone must fall back to the style's auto, not the last job's choice"
     assert fresh.MIN_CLIP_SECONDS == 30 and fresh.SUB_STYLE == "word"
 
 
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
-    test_restyle_job(); test_options_reach_the_engine()
+    test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
     print("OK")

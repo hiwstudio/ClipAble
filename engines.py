@@ -22,13 +22,54 @@ LLM_MODEL = os.environ.get("CLIPABLE_LLM_MODEL", "deepseek/deepseek-v4-flash")
 
 
 def raw(job, workdir):
-    """Plain time-range cut. No selection, no captions — the honest baseline."""
-    src, method = acquire(job["url"], workdir)
-    out = workdir / "clip.mp4"
-    clip(src, out, job["start_s"], job["end_s"])
+    """Cut one chosen time range — and render it with the same layouts as clipinn.
+
+    You already know what you want, so nothing is scored. Everything AFTER the
+    choice is the same machinery: the range is fetched as a section (not the whole
+    video), transcribed for that window only, and rendered in the chosen layout.
+
+    Subtitles are earned, not assumed: if the window has no speech worth showing,
+    the transcript comes back empty and the clip is rendered clean rather than
+    stamped with nothing.
+    """
+    os.environ["AGENT_OPERATOR"] = "0"
+    if str(CLIPINN_ROOT) not in sys.path:
+        sys.path.insert(0, str(CLIPINN_ROOT))
+    from clipinn import config, fonts, render, styles, youtube
+
+    style = (job["style"] or "blur").strip().lower()
+    if style not in styles.STYLES:
+        raise ValueError(f"unknown style {style!r}; have {', '.join(styles.STYLES)}")
+    config.STYLE = style
+    apply_options(job, config, fonts)
+
+    start_s = float(job["start_s"] or 0)
+    end_s = float(job["end_s"]) if job["end_s"] else start_s + 30
+    if end_s <= start_s:
+        raise ValueError(f"end ({end_s}s) must be after start ({start_s}s)")
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    segment = workdir / "section.mp4"
+    if not segment.exists():
+        youtube.download_section(job["url"], int(start_s * 1000), int(end_s * 1000),
+                                 segment)
+
+    clip_row = {
+        "clip_id": "clip_01",
+        "candidate_id": f"range_{int(start_s)}_{int(end_s)}",
+        "start_ms": int(start_s * 1000), "end_ms": int(end_s * 1000),
+        "suggested_title": "", "hook_text": "",
+        # download_section pads by SEGMENT_PAD_S, clamped at the start of the video
+        "download_offset_s": min(config.SEGMENT_PAD_S, start_s),
+    }
+    split_image = Path(job["split_image"]) if job["split_image"] else None
+    out = render.render_clip(clip_row, segment, workdir / "clips" / style,
+                             split_image=split_image)
     h, dur = probe(out)
-    return {"acq_method": method, "src_bytes": os.path.getsize(src), "paused": False,
-            "clips": [{"file": str(out), "duration_s": round(dur, 1), "height": h}]}
+    return {"acq_method": f"range:{style}", "src_bytes": os.path.getsize(segment),
+            "paused": False,
+            "clips": [{"file": str(Path(out).resolve()), "duration_s": round(dur, 1),
+                       "height": h}]}
 
 
 def clipinn(job, workdir):
@@ -91,8 +132,38 @@ ZONES = ("top", "middle", "bottom")
 # silently governs job B, and a job with no options set would inherit whatever the
 # last one chose. Captured on first use, before anything has been written to it.
 _PRISTINE = {}
+# OUT_WIDTH/HEIGHT are in here because the "original" style rewrites them to the
+# source size; without restoring them the next job would render at the last clip's
+# dimensions instead of 1080x1920.
 _TUNABLE = ("CAPTION_POSITION", "SUBTITLE_POSITION", "SUB_STYLE", "MAX_CLIPS",
-            "MIN_SCORE", "MIN_CLIP_SECONDS", "MAX_CLIP_SECONDS")
+            "MIN_SCORE", "MIN_CLIP_SECONDS", "MAX_CLIP_SECONDS",
+            "OUT_WIDTH", "OUT_HEIGHT")
+
+
+# Where text can sit WITHOUT covering the picture, read off each layout's geometry:
+#
+#   blur      video occupies a centred band; the top and bottom are blurred filler,
+#             and a top caption is auto-fitted inside that band (styles hook_box).
+#   split     video occupies the TOP half and a still fills the bottom, so a top
+#             caption lands on the video. Middle sits on the seam, bottom on the still.
+#   center    full-frame crop - everything overlays video, so use the conventions:
+#   face      caption up top out of the way, subtitles along the bottom.
+#   original  source frame, same convention.
+#
+# These are DEFAULTS, applied only when the job leaves a zone unset. An explicit
+# choice always wins, including a deliberately bad one.
+SMART_ZONES = {
+    "blur":     {"captions": "top",    "subtitles": "bottom"},
+    "split":    {"captions": "middle", "subtitles": "bottom"},
+    "center":   {"captions": "top",    "subtitles": "bottom"},
+    "face":     {"captions": "top",    "subtitles": "bottom"},
+    "original": {"captions": "top",    "subtitles": "bottom"},
+}
+DEFAULT_ZONES = {"captions": "top", "subtitles": "bottom"}
+
+
+def smart_zones(style):
+    return SMART_ZONES.get((style or "").strip().lower(), DEFAULT_ZONES)
 
 
 def apply_options(job, config, fonts):
@@ -111,8 +182,11 @@ def apply_options(job, config, fonts):
         v = (v or "").strip().lower()
         return v if v in ZONES else None      # "off", "" and junk all mean no layer
 
-    caps = zone(job["captions_pos"]) if job["captions_pos"] is not None else config.CAPTION_POSITION
-    subs = zone(job["subtitles_pos"]) if job["subtitles_pos"] is not None else config.SUBTITLE_POSITION
+    # "" / NULL means auto: place text where this style leaves room for it.
+    auto = smart_zones(job.get("style") if hasattr(job, "get") else job["style"])
+    caps_raw, subs_raw = job["captions_pos"], job["subtitles_pos"]
+    caps = auto["captions"] if not caps_raw else zone(caps_raw)
+    subs = auto["subtitles"] if not subs_raw else zone(subs_raw)
     # Two text layers in one zone would overlap illegibly; the CLI prevents it by
     # offering only free zones, and the web form must not be able to bypass that.
     # Checked BEFORE anything is written, so a rejected job leaves no half-applied state.

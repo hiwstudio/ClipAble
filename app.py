@@ -19,7 +19,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse, Response)
 
 from core import MEDIA, db, create_job, get_job, poster
-from engines import available_fonts, available_styles
+from engines import SMART_ZONES, available_fonts, available_styles
 
 app = FastAPI(title="ClipAble")
 
@@ -111,6 +111,14 @@ details#adv summary::marker{color:var(--ink-3)}
   color:var(--ink)}
 .lbl{display:block;font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:8px;
   letter-spacing:.02em}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label{display:flex;align-items:center;justify-content:center;min-height:44px;
+  background:var(--bg);border:1px solid var(--line);border-radius:10px;cursor:pointer;
+  font-size:13px;font-weight:700;color:var(--ink-2)}
+.seg input:checked+label{border-color:var(--accent);background:var(--accent-bg);
+  color:var(--accent-ink)}
+.seg input:focus-visible+label{outline:2px solid var(--accent);outline-offset:2px}
 .styleset{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .styleset input{position:absolute;opacity:0;pointer-events:none}
 .styleset label{display:flex;flex-direction:column;align-items:center;gap:6px;
@@ -198,8 +206,17 @@ details#adv summary::marker{color:var(--ink-3)}
     <label><input type=checkbox name=notify_details value=1> Send captions to Telegram</label>
   </div>
   <div id=styles>
-    <span class=lbl>Look</span>
-    <div class=styleset>{{STYLES}}</div>
+    <span class=lbl>Format</span>
+    <div class=seg>
+      <input type=radio name=format id=fmt-v value=vertical checked>
+      <label for=fmt-v>Vertical 9:16</label>
+      <input type=radio name=format id=fmt-o value=original>
+      <label for=fmt-o>Original size</label>
+    </div>
+    <div id=layouts>
+      <span class=lbl style="margin-top:12px">Layout</span>
+      <div class=styleset>{{STYLES}}</div>
+    </div>
   </div>
   <details id=adv>
     <summary>More options</summary>
@@ -241,12 +258,37 @@ details#adv summary::marker{color:var(--ink-3)}
 // Time range only matters to the raw engine — hide it otherwise rather than asking
 // for numbers the chosen engine ignores.
 const sel = document.querySelector('select[name=engine]'), range = document.getElementById('range');
-const styles = document.getElementById('styles');
+const layouts = document.getElementById('layouts');
 function sync(){
-  const raw = sel.value === 'raw';
-  range.hidden = !raw;      // only the raw engine reads a time range
-  styles.hidden = raw;      // only clipinn renders a 9:16 layout
+  range.hidden = sel.value !== 'raw';   // only a time-range cut needs numbers
 }
+
+// Format picks whether there IS a 9:16 layout to choose.
+const fmt = document.querySelectorAll('input[name=format]');
+function fmtSync(){
+  layouts.hidden = document.getElementById('fmt-o').checked;
+  autoLabel();
+}
+fmt.forEach(r => r.addEventListener('change', fmtSync));
+
+// Auto placement depends on the layout: in split the video sits in the TOP half,
+// so a top caption would cover it. Show what Auto will actually do.
+const SMART = {{SMART}};
+function currentStyle(){
+  if (document.getElementById('fmt-o').checked) return 'original';
+  const r = document.querySelector('input[name=style]:checked');
+  return r ? r.value : 'blur';
+}
+function autoLabel(){
+  const z = SMART[currentStyle()] || SMART.blur;
+  for (const [name, key] of [['subtitles_pos','subtitles'], ['captions_pos','captions']]) {
+    const opt = document.querySelector(`select[name=${name}] option[value=""]`);
+    if (opt) opt.textContent = 'Auto — ' + z[key];
+  }
+}
+document.querySelectorAll('input[name=style]').forEach(r =>
+  r.addEventListener('change', autoLabel));
+fmtSync();
 sel.addEventListener('change', sync); sync();
 
 // Refresh only the results. A full page reload wiped whatever was typed and threw
@@ -311,7 +353,8 @@ def esc(s):
 # Subtitles default to the bottom because a clipping tool that produces silent,
 # caption-less video is not doing the job; captions default off so the two layers
 # never start out fighting for a zone.
-ZONE_OPTS = (("off", "Off"), ("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom"))
+ZONE_OPTS = (("", "Auto"), ("off", "Off"), ("top", "Top"),
+             ("middle", "Middle"), ("bottom", "Bottom"))
 
 
 def zone_select(selected):
@@ -338,6 +381,8 @@ STYLE_ICONS = {
 def style_picker(selected="blur"):
     out = []
     for name, label, desc in available_styles():
+        if name == "original":
+            continue        # offered as a format, not as a 9:16 layout
         icon = STYLE_ICONS.get(name, STYLE_ICONS["center"])
         checked = " checked" if name == selected else ""
         out.append(
@@ -436,9 +481,10 @@ def index():
     # percent signs (width:100%) and every one would need escaping.
     return (PAGE.replace("{{ROWS}}", render_rows())
                 .replace("{{STYLES}}", style_picker())
-                .replace("{{SUBS}}", zone_select("bottom"))
-                .replace("{{CAPS}}", zone_select("off"))
-                .replace("{{FONTS}}", font_select()))
+                .replace("{{SUBS}}", zone_select(""))
+                .replace("{{CAPS}}", zone_select(""))
+                .replace("{{FONTS}}", font_select())
+                .replace("{{SMART}}", json.dumps(SMART_ZONES)))
 
 
 @app.get("/rows", response_class=HTMLResponse)
@@ -465,7 +511,8 @@ async def submit(request: Request):
     create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
                engine=f.get("engine") or "raw",
                notify_details=bool(f.get("notify_details")),
-               style=f.get("style") or "blur",
+               style=("original" if f.get("format") == "original"
+                      else (f.get("style") or "blur")),
                captions_pos=f.get("captions_pos"),
                subtitles_pos=f.get("subtitles_pos"),
                sub_style=f.get("sub_style"),
@@ -533,15 +580,51 @@ RESTYLE_PAGE = """<!doctype html><meta charset=utf-8><title>Restyle &middot; Cli
 </style>
 <div class=wrap>
 <a class=back href="/">&larr; Back</a>
+<script>window.SMART = {{SMART}};</script>
 <form method=post action="/restyle/{{JOB}}/{{IDX}}">
   <img class=preview src="/thumb/{{JOB}}/{{IDX}}" alt="">
   <h1>Try another look</h1>
   <p class=hint style="margin:0">{{TITLE}}</p>
-  <div id=styles><div class=styleset>{{STYLES}}</div></div>
+  <span class=lbl>Format</span>
+  <div class=seg>
+    <input type=radio name=format id=fmt-v value=vertical{{VCHK}}>
+    <label for=fmt-v>Vertical 9:16</label>
+    <input type=radio name=format id=fmt-o value=original{{OCHK}}>
+    <label for=fmt-o>Original size</label>
+  </div>
+  <div id=layouts><span class=lbl style="margin-top:12px">Layout</span>
+    <div class=styleset>{{STYLES}}</div></div>
+  <div class=row>
+    <label>Subtitles<select name=subtitles_pos>{{SUBS}}</select></label>
+    <label>Captions<select name=captions_pos>{{CAPS}}</select></label>
+  </div>
+  <div class=row>
+    <label>Subtitle timing<select name=sub_style>{{SUBSTYLE}}</select></label>
+    <label>Font<select name=font>{{FONTS}}</select></label>
+  </div>
   <button>Re-render this clip</button>
-  <p class=hint style="margin:0">Under a minute &mdash; the video is already downloaded.</p>
+  <p class=hint style="margin:0">The video is already downloaded, so this is quick.</p>
 </form>
-</div>"""
+</div>
+<script>
+const layouts = document.getElementById('layouts');
+function currentStyle(){
+  if (document.getElementById('fmt-o').checked) return 'original';
+  const r = document.querySelector('input[name=style]:checked');
+  return r ? r.value : 'blur';
+}
+function autoLabel(){
+  const z = window.SMART[currentStyle()] || window.SMART.blur;
+  for (const [name, key] of [['subtitles_pos','subtitles'], ['captions_pos','captions']]) {
+    const opt = document.querySelector(`select[name=${name}] option[value=""]`);
+    if (opt) opt.textContent = 'Auto — ' + z[key];
+  }
+}
+function fmtSync(){ layouts.hidden = document.getElementById('fmt-o').checked; autoLabel(); }
+document.querySelectorAll('input[name=format]').forEach(r => r.addEventListener('change', fmtSync));
+document.querySelectorAll('input[name=style]').forEach(r => r.addEventListener('change', autoLabel));
+fmtSync();
+</script>"""
 
 
 def _css():
@@ -556,10 +639,20 @@ def restyle_form(job_id: int, idx: int):
     if idx >= len(clips):
         return HTMLResponse("no such clip", status_code=404)
     current = j["style"] or "blur"
+    sub_style = j["sub_style"] or "word"
     return (RESTYLE_PAGE
             .replace("{{CSS}}", _css())
-            .replace("{{STYLES}}", style_picker(current))
+            .replace("{{STYLES}}", style_picker(current if current != "original" else "blur"))
+            .replace("{{VCHK}}", "" if current == "original" else " checked")
+            .replace("{{OCHK}}", " checked" if current == "original" else "")
+            .replace("{{SUBS}}", zone_select(j["subtitles_pos"] or ""))
+            .replace("{{CAPS}}", zone_select(j["captions_pos"] or ""))
+            .replace("{{SUBSTYLE}}", "".join(
+                f'<option value="{v}"{" selected" if v == sub_style else ""}>{n}</option>'
+                for v, n in (("word", "Word by word"), ("phrase", "Phrase"))))
+            .replace("{{FONTS}}", font_select(j["font"] or "Arial"))
             .replace("{{TITLE}}", esc(clips[idx].get("title") or ""))
+            .replace("{{SMART}}", json.dumps(SMART_ZONES))
             .replace("{{JOB}}", str(job_id)).replace("{{IDX}}", str(idx)))
 
 
@@ -569,9 +662,14 @@ async def restyle_submit(job_id: int, idx: int, request: Request):
     j = get_job(job_id)
     if not j:
         return JSONResponse({"error": "no such job"}, status_code=404)
-    create_job(j["url"], engine="restyle", style=f.get("style") or "blur",
+    create_job(j["url"], engine="restyle",
+               style=("original" if f.get("format") == "original"
+                      else (f.get("style") or "blur")),
                parent_job=job_id, parent_clip=idx,
-               notify_details=bool(j["notify_details"]))
+               notify_details=bool(j["notify_details"]),
+               captions_pos=f.get("captions_pos"),
+               subtitles_pos=f.get("subtitles_pos"),
+               sub_style=f.get("sub_style"), font=f.get("font"))
     return RedirectResponse("/", status_code=303)
 
 
