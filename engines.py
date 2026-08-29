@@ -46,7 +46,7 @@ def clipinn(job, workdir):
 
     if str(CLIPINN_ROOT) not in sys.path:
         sys.path.insert(0, str(CLIPINN_ROOT))
-    from clipinn import pipeline, config, styles
+    from clipinn import pipeline, config, fonts, styles
 
     # clipinn's CLI sets these module globals before running; the web tier is just
     # another front end, so it does the same. STYLES is the authority on valid names -
@@ -55,9 +55,14 @@ def clipinn(job, workdir):
     if style not in styles.STYLES:
         raise ValueError(f"unknown style {style!r}; have {', '.join(styles.STYLES)}")
     config.STYLE = style
+    apply_options(job, config, fonts)
 
     project = f"clipable-{job['id']}"
-    completed = pipeline.run(project, job["url"])
+    split_image = Path(job["split_image"]) if job["split_image"] else None
+    # clipinn is URL-only by construction: it probes YouTube metadata and prefers
+    # captions over transcription. A local file needs a different front half, so
+    # uploads route to a different engine rather than being faked here.
+    completed = pipeline.run(project, job["url"], split_image=split_image)
 
     pdir = Path(config.PROJECTS_DIR) / project
     manifest = pdir / "clips.json"
@@ -76,6 +81,69 @@ def clipinn(job, workdir):
                  for c in data.get("clips", [])]
     return {"acq_method": "clipinn", "src_bytes": None,
             "paused": not completed, "project_dir": str(pdir), "clips": clips}
+
+
+ZONES = ("top", "middle", "bottom")
+
+
+# clipinn's config is a MODULE, imported once and shared by every job the worker
+# runs. Options are therefore sticky: without this snapshot, job A's caption zone
+# silently governs job B, and a job with no options set would inherit whatever the
+# last one chose. Captured on first use, before anything has been written to it.
+_PRISTINE = {}
+_TUNABLE = ("CAPTION_POSITION", "SUBTITLE_POSITION", "SUB_STYLE", "MAX_CLIPS",
+            "MIN_SCORE", "MIN_CLIP_SECONDS", "MAX_CLIP_SECONDS")
+
+
+def apply_options(job, config, fonts):
+    """Push a job's options onto clipinn's runtime config, exactly as its CLI does.
+
+    Everything here already existed in the engine; only the CLI could reach it. A NULL
+    option means "use the engine default" — which is why every tunable is reset from
+    the pristine snapshot first rather than left as the previous job left it.
+    """
+    if not _PRISTINE:
+        _PRISTINE.update({k: getattr(config, k) for k in _TUNABLE})
+    for k, v in _PRISTINE.items():
+        setattr(config, k, v)
+
+    def zone(v):
+        v = (v or "").strip().lower()
+        return v if v in ZONES else None      # "off", "" and junk all mean no layer
+
+    caps = zone(job["captions_pos"]) if job["captions_pos"] is not None else config.CAPTION_POSITION
+    subs = zone(job["subtitles_pos"]) if job["subtitles_pos"] is not None else config.SUBTITLE_POSITION
+    # Two text layers in one zone would overlap illegibly; the CLI prevents it by
+    # offering only free zones, and the web form must not be able to bypass that.
+    # Checked BEFORE anything is written, so a rejected job leaves no half-applied state.
+    if caps and subs and caps == subs:
+        raise ValueError(f"captions and subtitles cannot both sit at the {caps}")
+    config.CAPTION_POSITION, config.SUBTITLE_POSITION = caps, subs
+
+    if job["sub_style"] in ("word", "phrase"):
+        config.SUB_STYLE = job["sub_style"]
+    if job["font"]:
+        fonts.apply_font(job["font"])
+    if job["max_clips"]:
+        config.MAX_CLIPS = int(job["max_clips"])
+    if job["min_score"] is not None:
+        config.MIN_SCORE = float(job["min_score"])
+    if job["clip_min_s"]:
+        config.MIN_CLIP_SECONDS = int(job["clip_min_s"])
+    if job["clip_max_s"]:
+        config.MAX_CLIP_SECONDS = int(job["clip_max_s"])
+    config.validate()          # the engine's own checks, before any work is done
+
+
+def available_fonts():
+    """Font names clipinn can actually render with, built-ins plus fonts/*.ttf."""
+    try:
+        if str(CLIPINN_ROOT) not in sys.path:
+            sys.path.insert(0, str(CLIPINN_ROOT))
+        from clipinn import fonts
+        return [f["name"] for f in fonts.list_fonts()]
+    except Exception:
+        return ["Arial", "Impact", "Verdana", "Georgia"]
 
 
 def restyle(job, workdir):
@@ -120,6 +188,8 @@ def restyle(job, workdir):
     c["candidate_id"] = cand
     c["download_offset_s"] = min(config.SEGMENT_PAD_S, c["start_ms"] / 1000)
     config.STYLE = style
+    from clipinn import fonts
+    apply_options(job, config, fonts)
 
     # each style renders into its own folder: render_clip skips an existing output,
     # so sharing one folder would hand back the original layout unchanged.

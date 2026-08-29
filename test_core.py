@@ -93,6 +93,58 @@ def test_restyle_job():
     assert j2["parent_job"] is None and j2["parent_clip"] is None
 
 
+
+
+def test_options_reach_the_engine():
+    """Options must land on clipinn's config, and a zone clash must be refused."""
+    import types
+    import engines
+
+    cfg = types.SimpleNamespace(
+        CAPTION_POSITION=None, SUBTITLE_POSITION=None, SUB_STYLE="word",
+        MAX_CLIPS=10, MIN_SCORE=6.5, MIN_CLIP_SECONDS=30, MAX_CLIP_SECONDS=180,
+        validate=lambda: None)
+    applied = []
+    fake_fonts = types.SimpleNamespace(apply_font=lambda n: applied.append(n))
+
+    job = {"captions_pos": "top", "subtitles_pos": "bottom", "sub_style": "phrase",
+           "font": "Impact", "max_clips": 3, "min_score": 7.5,
+           "clip_min_s": 20, "clip_max_s": 60}
+    engines.apply_options(job, cfg, fake_fonts)
+    assert (cfg.CAPTION_POSITION, cfg.SUBTITLE_POSITION) == ("top", "bottom")
+    assert cfg.SUB_STYLE == "phrase" and applied == ["Impact"]
+    assert cfg.MAX_CLIPS == 3 and cfg.MIN_SCORE == 7.5
+    assert (cfg.MIN_CLIP_SECONDS, cfg.MAX_CLIP_SECONDS) == (20, 60)
+
+    # "off" means no layer, not a zone
+    cfg.CAPTION_POSITION = "top"
+    engines.apply_options({**job, "captions_pos": "off", "font": None}, cfg, fake_fonts)
+    assert cfg.CAPTION_POSITION is None
+
+    # both layers in one zone would overlap illegibly
+    try:
+        engines.apply_options({**job, "captions_pos": "bottom", "font": None},
+                              cfg, fake_fonts)
+        raise AssertionError("a zone clash must be refused")
+    except ValueError as e:
+        assert "bottom" in str(e)
+
+    # THE LEAK: clipinn's config is a module shared by every job in the worker, so
+    # an all-null job must come back to engine defaults, not inherit the last job's.
+    engines._PRISTINE.clear()
+    fresh = types.SimpleNamespace(
+        CAPTION_POSITION=None, SUBTITLE_POSITION=None, SUB_STYLE="word",
+        MAX_CLIPS=10, MIN_SCORE=6.5, MIN_CLIP_SECONDS=30, MAX_CLIP_SECONDS=180,
+        validate=lambda: None)
+    engines.apply_options(job, fresh, fake_fonts)          # job 1 sets everything
+    assert fresh.MAX_CLIPS == 3 and fresh.CAPTION_POSITION == "top"
+    engines.apply_options({k: None for k in job}, fresh, fake_fonts)   # job 2 sets none
+    assert fresh.MAX_CLIPS == 10, "options leaked from the previous job"
+    assert fresh.CAPTION_POSITION is None, "caption zone leaked from the previous job"
+    assert fresh.MIN_CLIP_SECONDS == 30 and fresh.SUB_STYLE == "word"
+
+
 if __name__ == "__main__":
-    test_clip(); test_queue(); test_title_flag(); test_style_picker(); test_restyle_job()
+    test_clip(); test_queue(); test_title_flag(); test_style_picker()
+    test_restyle_job(); test_options_reach_the_engine()
     print("OK")

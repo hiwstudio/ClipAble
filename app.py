@@ -19,7 +19,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse, Response)
 
 from core import MEDIA, db, create_job, get_job, poster
-from engines import available_styles
+from engines import available_fonts, available_styles
 
 app = FastAPI(title="ClipAble")
 
@@ -98,6 +98,17 @@ button:active{transform:scale(.98)}
 .opts select{width:auto;height:44px;font-size:14px}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .hint{font-size:12.5px;color:var(--ink-3)}
+details#adv{border-top:1px solid var(--line);padding-top:12px}
+details#adv summary{font-size:13px;font-weight:700;color:var(--accent-ink);
+  cursor:pointer;min-height:44px;display:flex;align-items:center}
+details#adv summary::marker{color:var(--ink-3)}
+.advbody{display:flex;flex-direction:column;gap:12px;padding-top:4px}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.row label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:700;
+  color:var(--ink-2)}
+.row select,.row input{width:100%;height:44px;padding:0 10px;background:var(--bg);
+  border:1px solid var(--line);border-radius:10px;font:500 16px 'Manrope',system-ui,sans-serif;
+  color:var(--ink)}
 .lbl{display:block;font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:8px;
   letter-spacing:.02em}
 .styleset{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
@@ -142,6 +153,12 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .save{height:44px;display:flex;align-items:center;justify-content:center;
   background:var(--surface);border:1px solid var(--line);border-radius:999px;
   font-size:12.5px;font-weight:800;color:var(--accent-ink)}
+.plan summary{font-size:11.5px;font-weight:700;color:var(--ink-2);cursor:pointer;
+  min-height:44px;display:flex;align-items:center}
+.plan p{margin:0 0 8px;font-size:11.5px;line-height:1.45;color:var(--ink-2)}
+.plan .tags{color:var(--accent-ink);font-weight:700}
+.plan .copy{height:36px;width:100%;font-size:12px;background:var(--surface);
+  border:1px solid var(--line);color:var(--accent-ink);box-shadow:none}
 .acts{display:flex;gap:8px}
 .acts .save{flex-grow:1}
 .restyle{width:44px;height:44px;flex-shrink:0;display:flex;align-items:center;
@@ -184,6 +201,30 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
     <span class=lbl>Look</span>
     <div class=styleset>{{STYLES}}</div>
   </div>
+  <details id=adv>
+    <summary>More options</summary>
+    <div class=advbody>
+      <div class=row>
+        <label>Subtitles<select name=subtitles_pos>{{SUBS}}</select></label>
+        <label>Captions<select name=captions_pos>{{CAPS}}</select></label>
+      </div>
+      <div class=row>
+        <label>Subtitle timing<select name=sub_style>
+          <option value=word>Word by word</option>
+          <option value=phrase>Phrase</option></select></label>
+        <label>Font<select name=font>{{FONTS}}</select></label>
+      </div>
+      <div class=row>
+        <label>Max clips<input type=number name=max_clips min=1 max=20 value=10 class=mono></label>
+        <label>Quality bar<input type=number name=min_score min=0 max=10 step=0.5 value=6.5 class=mono></label>
+      </div>
+      <div class=row>
+        <label>Shortest<input type=number name=clip_min_s min=5 max=300 value=30 class=mono></label>
+        <label>Longest<input type=number name=clip_max_s min=10 max=600 value=180 class=mono></label>
+      </div>
+      <p class=hint style="margin:0">Length in seconds. A 60s ceiling keeps every clip inside the Shorts limit.</p>
+    </div>
+  </details>
   <div class=opts id=range hidden>
     <label>from <input type=text name=start_s value=0 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
     <label>to <input type=text name=end_s value=30 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
@@ -217,6 +258,30 @@ async function tick(){
     if (r.ok) document.getElementById('rows').innerHTML = await r.text();
   } catch (e) { /* a dropped poll is not worth interrupting the page for */ }
 }
+// Captions and subtitles in one zone would overlap illegibly. The engine refuses
+// it; the form should never let you pick it in the first place.
+const subs = document.querySelector('select[name=subtitles_pos]');
+const caps = document.querySelector('select[name=captions_pos]');
+function exclusive(a, b){
+  for (const o of b.options)
+    o.disabled = (o.value !== 'off' && o.value === a.value);
+  if (b.selectedOptions[0] && b.selectedOptions[0].disabled) b.value = 'off';
+}
+function zones(){ exclusive(subs, caps); exclusive(caps, subs); }
+subs.addEventListener('change', zones); caps.addEventListener('change', zones); zones();
+
+// Copy is the real last step before posting. Delegated, because the rows are
+// replaced wholesale every poll and a bound listener would not survive that.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('.copy');
+  if (!b) return;
+  try {
+    await navigator.clipboard.writeText(b.dataset.text);
+    const was = b.textContent; b.textContent = 'Copied';
+    setTimeout(() => { b.textContent = was; }, 1200);
+  } catch (err) { b.textContent = 'Press and hold to copy'; }
+});
+
 setInterval(tick, 3000);
 </script>"""
 
@@ -243,6 +308,22 @@ def esc(s):
 # Each style changes the SHAPE of the frame, so the picker draws that shape. A word
 # like "blur" does not tell you the video ends up in a band with the picture doubled
 # above and below it; a 9:16 diagram does, at a glance, on a phone.
+# Subtitles default to the bottom because a clipping tool that produces silent,
+# caption-less video is not doing the job; captions default off so the two layers
+# never start out fighting for a zone.
+ZONE_OPTS = (("off", "Off"), ("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom"))
+
+
+def zone_select(selected):
+    return "".join(f'<option value="{v}"{" selected" if v == selected else ""}>{n}</option>'
+                   for v, n in ZONE_OPTS)
+
+
+def font_select(selected="Arial"):
+    return "".join(f'<option value="{esc(f)}"{" selected" if f == selected else ""}>'
+                   f'{esc(f)}</option>' for f in available_fonts())
+
+
 STYLE_ICONS = {
     "blur": ('<rect x="1" y="1" width="34" height="52" rx="4" fill="#efe9e2"/>'
              '<rect x="1" y="17" width="34" height="20" fill="#c9c2b8"/>'),
@@ -277,6 +358,18 @@ def clip_card(job_id, i, c):
         why = f'<div class=why>{esc(c.get("title_problem"))}</div>'
     elif c.get("title_supported") is None and "title_supported" in c:
         flag = f'<div class=flag>{WARN_SVG}<span>Title unchecked</span></div>'
+    # the engine already writes a caption and hashtags for every clip; they were
+    # sitting in the database unread while the last step before posting stayed manual
+    caption, tags = c.get("caption") or "", c.get("hashtags") or []
+    plan = ""
+    if caption or tags:
+        tagline = " ".join("#" + t.lstrip("#") for t in tags)
+        payload = esc("\n\n".join(x for x in (caption, tagline) if x).strip())
+        plan = (f'<details class=plan><summary>Caption</summary>'
+                f'<p>{esc(caption)}</p>'
+                f'{f"<p class=tags>{esc(tagline)}</p>" if tagline else ""}'
+                f'<button type=button class=copy data-text="{payload}">Copy</button>'
+                f'</details>')
     badge = f'<span class="dur mono">{dur:.0f}s</span>' if dur else ""
     title = f'<div class=title>{esc(c.get("title"))}</div>' if c.get("title") else ""
     return (
@@ -284,7 +377,7 @@ def clip_card(job_id, i, c):
         f'<a class=thumb href="/download/{job_id}/{i}?inline=1">'
         f'<img src="/thumb/{job_id}/{i}" alt="" loading=lazy>{PLAY_SVG}'
         f'{badge}{flag}</a>'
-        f'{title}{why}'
+        f'{title}{why}{plan}'
         f'<div class=acts>'
         f'<a class=save href="/download/{job_id}/{i}">Save</a>'
         f'<a class=restyle href="/restyle/{job_id}/{i}" title="Re-render in another layout">'
@@ -342,7 +435,10 @@ def index():
     # ponytail: str.replace, not %-formatting - the CSS is full of literal
     # percent signs (width:100%) and every one would need escaping.
     return (PAGE.replace("{{ROWS}}", render_rows())
-                .replace("{{STYLES}}", style_picker()))
+                .replace("{{STYLES}}", style_picker())
+                .replace("{{SUBS}}", zone_select("bottom"))
+                .replace("{{CAPS}}", zone_select("off"))
+                .replace("{{FONTS}}", font_select()))
 
 
 @app.get("/rows", response_class=HTMLResponse)
@@ -359,10 +455,25 @@ async def submit(request: Request):
     if not url:
         return JSONResponse({"error": "url required"}, status_code=400)
     end = f.get("end_s")
+    def num(key, cast):
+        v = (f.get(key) or "").strip()
+        try:
+            return cast(v) if v else None
+        except ValueError:
+            return None          # a junk number falls back to the engine default
+
     create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
                engine=f.get("engine") or "raw",
                notify_details=bool(f.get("notify_details")),
-               style=f.get("style") or "blur")
+               style=f.get("style") or "blur",
+               captions_pos=f.get("captions_pos"),
+               subtitles_pos=f.get("subtitles_pos"),
+               sub_style=f.get("sub_style"),
+               font=f.get("font"),
+               max_clips=num("max_clips", int),
+               min_score=num("min_score", float),
+               clip_min_s=num("clip_min_s", int),
+               clip_max_s=num("clip_max_s", int))
     return RedirectResponse("/", status_code=303)
 
 

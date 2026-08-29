@@ -44,6 +44,18 @@ MIGRATIONS = [
     # a restyle job points back at the clip it re-renders
     ("parent_job", "INTEGER"),
     ("parent_clip", "INTEGER"),
+    # clipinn render + selection options, all of them already in the engine and
+    # previously reachable only from its CLI. NULL means "engine default".
+    ("captions_pos", "TEXT"),      # top | middle | bottom | off
+    ("subtitles_pos", "TEXT"),     # top | middle | bottom | off
+    ("sub_style", "TEXT"),         # word | phrase
+    ("font", "TEXT"),
+    ("max_clips", "INTEGER"),
+    ("min_score", "REAL"),
+    ("clip_min_s", "INTEGER"),
+    ("clip_max_s", "INTEGER"),
+    ("split_image", "TEXT"),
+    ("source_file", "TEXT"),       # an uploaded file instead of a URL
 ]
 
 
@@ -127,14 +139,31 @@ def probe(path):
     return (int(nums[0]) if nums else 0), (nums[1] if len(nums) > 1 else 0.0)
 
 
+OPTION_COLUMNS = ("captions_pos", "subtitles_pos", "sub_style", "font", "max_clips",
+                  "min_score", "clip_min_s", "clip_max_s", "split_image", "source_file")
+
+
 def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
-               style="blur", parent_job=None, parent_clip=None):
+               style="blur", parent_job=None, parent_clip=None, **options):
+    """Extra keyword args are the engine options in OPTION_COLUMNS.
+
+    Unknown keys raise rather than being dropped: a silently ignored option is the
+    exact failure this project keeps producing.
+    """
+    bad = set(options) - set(OPTION_COLUMNS)
+    if bad:
+        raise TypeError(f"unknown job option(s): {', '.join(sorted(bad))}")
+    cols = ["url", "start_s", "end_s", "engine", "notify_details", "style",
+            "parent_job", "parent_clip", "created_at"]
+    vals = [url, start_s, end_s, engine, int(notify_details), style,
+            parent_job, parent_clip, time.time()]
+    for k, v in options.items():
+        if v is not None:
+            cols.append(k)
+            vals.append(v)
     c = db()
-    cur = c.execute(
-        "INSERT INTO jobs(url,start_s,end_s,engine,notify_details,style,"
-        "parent_job,parent_clip,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        (url, start_s, end_s, engine, int(notify_details), style,
-         parent_job, parent_clip, time.time()))
+    cur = c.execute(f"INSERT INTO jobs({','.join(cols)}) "
+                    f"VALUES({','.join('?' * len(vals))})", vals)
     return cur.lastrowid
 
 def get_job(job_id):
