@@ -44,15 +44,24 @@ def test_queue():
 
 
 def test_title_flag():
-    """A flagged title must be visible in the UI; an unchecked one must not read as OK."""
+    """A flagged title must be visible on the clip; an unchecked one must not read as OK."""
     import app
-    assert "not supported" in app._title_flag(
-        {"title_supported": False, "title_problem": "invents a ban"})
-    assert "invents a ban" in app._title_flag(
-        {"title_supported": False, "title_problem": "invents a ban"})
-    assert app._title_flag({"title_supported": True}) == ""
-    assert "unverified" in app._title_flag({"title_supported": None})
-    assert app._title_flag({}) == ""          # engines that carry no verdict stay quiet
+    bad = app.clip_card(1, 0, {"title": "Zoo Animal Challenge", "title_supported": False,
+                               "title_problem": "invents a challenge"})
+    assert "Check the title" in bad, "a flagged title needs a visible marker"
+    assert "invents a challenge" in bad, "the reason must be shown, not just the flag"
+
+    ok = app.clip_card(1, 0, {"title": "Lebanese cheesecake", "title_supported": True})
+    assert "Check the title" not in ok and "Title unchecked" not in ok
+
+    unchecked = app.clip_card(1, 0, {"title": "x", "title_supported": None})
+    assert "Title unchecked" in unchecked, "silence would read as approval"
+
+    # engines that carry no verdict at all (raw) stay quiet rather than warn
+    assert "Check the title" not in app.clip_card(1, 0, {"duration_s": 9})
+
+    # escaping: a title is model output and lands in HTML
+    assert "&lt;script&gt;" in app.clip_card(1, 0, {"title": "<script>"})
 
 
 if __name__ == "__main__":

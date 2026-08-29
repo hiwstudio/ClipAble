@@ -133,3 +133,19 @@ def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False)
 
 def get_job(job_id):
     return db().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+
+def poster(video_path, out_path, at_s=1.0, timeout=60):
+    """One frame from a clip, cached on disk next to it.
+
+    ponytail: extracted on demand rather than during render, so the thousands of
+    frames already sitting in finished jobs get posters too without re-running them.
+    """
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 512:
+        return out_path
+    rc, err = run([FFMPEG, "-y", "-ss", str(at_s), "-i", str(video_path),
+                   "-frames:v", "1", "-vf", "scale=270:-2", "-q:v", "5", str(out_path)],
+                  timeout)
+    if rc != 0 or not os.path.exists(out_path):
+        raise RuntimeError(f"poster failed: {err[-400:]}")
+    return out_path

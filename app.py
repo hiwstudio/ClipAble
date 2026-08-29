@@ -1,14 +1,24 @@
-"""ClipAble slice UI+API. Deliberately one ugly page — the design pass comes after
-step 1 proves acquisition works. Run: py -m uvicorn app:app --reload --port 8000"""
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, JSONResponse, Response
+"""ClipAble web tier — Creator Soft (direction C).
+
+Warm neutrals, one obvious action, 9:16 cards, plain language. The design decisions
+that matter here: the clip is the hero (big vertical cards, not a table row), progress
+speaks in sentences rather than stage names, and a title the verification gate could
+not support is shown ON the clip — it is a normal state of this product, not an error.
+
+Run: py -m uvicorn app:app --port 8000
+"""
 import base64
 import json
 import os
 import secrets
+import time
 from urllib.parse import parse_qsl
 
-from core import db, create_job, get_job
+from fastapi import FastAPI, Request
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               RedirectResponse, Response)
+
+from core import MEDIA, db, create_job, get_job, poster
 
 app = FastAPI(title="ClipAble")
 
@@ -39,79 +49,236 @@ async def require_password(request, call_next):
 
 
 PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
-<style>body{font:15px system-ui;max-width:820px;margin:40px auto;padding:0 16px}
-input,button{font:inherit;padding:8px}input[name=url]{width:100%%}
-table{width:100%%;border-collapse:collapse;margin-top:24px}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd}
-.failed{color:#b00}.done{color:#070}.err{font-size:12px;color:#b00}
-.warn{font-size:12px;color:#a15c00;background:#fff6e5;padding:4px 6px;border-radius:4px;margin:2px 0}
-.clip{padding:7px 0;border-bottom:1px solid #eee}.clip a{margin-right:12px;font-size:16px}
-.meta{color:#777;font-size:12px}.t{font-size:13px;margin-top:2px}
-@media(max-width:600px){body{margin:12px auto}td,th{padding:4px;font-size:13px}
-input,button,select{font-size:16px}}</style>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<h2>ClipAble</h2>
+<link rel=preconnect href="https://fonts.googleapis.com">
+<link rel=preconnect href="https://fonts.gstatic.com" crossorigin>
+<link rel=stylesheet href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+:root{
+  --bg:#faf9f7; --surface:#fff; --subtle:#f3f1ed;
+  --line:#e0ddd6;
+  --ink:#1c1917; --ink-2:#6f6a62; --ink-3:#7d766b;
+  --accent:#f97316; --accent-ink:#c2540a; --accent-bg:#fff1e6;
+  --warn-bg:#fdf3d8; --warn-ink:#8a6410;
+  --bad-bg:#fdeaea; --bad-ink:#c03434;
+  --r-card:16px; --r-clip:14px;
+  --dur:180ms; --ease:cubic-bezier(.2,1.2,.3,1);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:500 15px/1.5 'Manrope',system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;font-feature-settings:"ss01"}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.wrap{max-width:760px;margin:0 auto;padding:20px 20px 64px}
+::selection{background:var(--accent-bg);color:var(--accent-ink)}
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+a{color:var(--accent-ink);text-decoration:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
+.brand{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:800;letter-spacing:-.02em}
+.tg{width:34px;height:34px;border-radius:999px;background:var(--accent-bg);
+  display:flex;align-items:center;justify-content:center}
+
+form{background:var(--surface);border-radius:var(--r-card);padding:18px;
+  box-shadow:0 1px 3px rgba(28,25,23,.05);display:flex;flex-direction:column;gap:12px}
+h1{font-size:21px;font-weight:800;letter-spacing:-.025em;margin:0;line-height:1.25}
+input[type=url],input[type=text],select{width:100%;height:46px;padding:0 14px;
+  background:var(--bg);border:1px solid var(--line);border-radius:10px;
+  font:500 16px 'Manrope',system-ui,sans-serif;color:var(--ink)}
+input::placeholder{color:var(--ink-3)}
+button{height:46px;border:0;border-radius:999px;background:var(--accent);color:#fff;
+  font:800 15px 'Manrope',system-ui,sans-serif;box-shadow:0 2px 6px rgba(249,115,22,.25);
+  transition:transform var(--dur) var(--ease)}
+button:active{transform:scale(.98)}
+.opts{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.opts label{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--ink-2);
+  min-height:44px}
+.opts select{width:auto;height:44px;font-size:14px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+.hint{font-size:12.5px;color:var(--ink-3)}
+
+.job{margin-bottom:28px}
+.working{padding:16px;background:var(--accent-bg);border-radius:var(--r-card);
+  display:flex;align-items:center;gap:12px}
+.spin{width:36px;height:36px;border-radius:999px;border:3px solid rgba(249,115,22,.25);
+  border-top-color:var(--accent);flex-shrink:0;animation:sp 900ms linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.working b{display:block;font-size:13.5px;font-weight:800;color:var(--accent-ink)}
+.working span{font-size:12px;color:#8a5a33}
+
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(min-width:620px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.clip{display:flex;flex-direction:column;gap:8px}
+.thumb{position:relative;aspect-ratio:9/16;border-radius:var(--r-clip);overflow:hidden;
+  background:var(--subtle);box-shadow:0 1px 3px rgba(28,25,23,.05);display:block}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.play span{width:44px;height:44px;border-radius:999px;background:rgba(255,255,255,.92);
+  display:flex;align-items:center;justify-content:center;
+  transition:transform var(--dur) var(--ease)}
+.thumb:active .play span{transform:scale(.94)}
+.dur{position:absolute;top:9px;left:9px;font-size:10px;padding:3px 6px;border-radius:6px;
+  background:rgba(255,255,255,.9);color:var(--ink)}
+.flag{position:absolute;bottom:9px;left:9px;right:9px;display:flex;gap:5px;
+  align-items:flex-start;padding:6px 7px;background:rgba(28,25,23,.84);border-radius:8px}
+.flag span{font-size:10px;color:#fbbf24;font-weight:700;line-height:1.3}
+.title{font-size:12.5px;font-weight:700;line-height:1.35}
+.save{height:44px;display:flex;align-items:center;justify-content:center;
+  background:var(--surface);border:1px solid var(--line);border-radius:999px;
+  font-size:12.5px;font-weight:800;color:var(--accent-ink)}
+.why{font-size:11.5px;color:var(--warn-ink);background:var(--warn-bg);
+  padding:7px 9px;border-radius:8px;line-height:1.4}
+.note{padding:14px 16px;border-radius:var(--r-card);font-size:13px;line-height:1.45}
+.note.bad{background:var(--bad-bg);color:var(--bad-ink)}
+.note.warn{background:var(--warn-bg);color:var(--warn-ink)}
+.src{font-size:12px;color:var(--ink-3);margin-bottom:8px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.empty{text-align:center;padding:44px 20px;color:var(--ink-3);font-size:14px}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}*{transition:none!important}}
+</style>
+
+<div class=wrap>
+<header>
+  <div class=brand>
+    <svg width=20 height=20 viewBox="0 0 24 24" fill=none stroke="#f97316" stroke-width=2.2 stroke-linecap=round><path d="M4 4v16l7-5 7 5V4z"/></svg>
+    ClipAble
+  </div>
+  <div class=tg title="Telegram notifications on">
+    <svg width=16 height=16 viewBox="0 0 24 24" fill=none stroke="#c2540a" stroke-width=2.2 stroke-linecap=round stroke-linejoin=round><path d="M21 3L3 10.5l7 3 3 7z"/></svg>
+  </div>
+</header>
+
 <form method=post action=/jobs>
-<p><input name=url placeholder="https://www.youtube.com/watch?v=..." required></p>
-<p>engine <select name=engine>
-<option value=clipinn>clipinn — scored viral clips, 9:16, subtitles</option>
-<option value=raw>raw — plain time range</option></select>
-start <input name=start_s value=0 size=6> end <input name=end_s value=30 size=6> s
-<button>Clip</button></p>
-<p><label><input type=checkbox name=notify_details value=1> Telegram: include titles, captions and hashtags</label></p>
-<p style="color:#666;font-size:13px">raw uses the start/end seconds. clipinn ignores them and picks its own moments.</p></form>
-<table><thead><tr><th>#<th>url<th>engine<th>status<th>clips</tr></thead>
-<tbody id=rows>%s</tbody></table>
+  <h1>What are we clipping?</h1>
+  <input type=url name=url placeholder="Paste a video link" required>
+  <div class=opts>
+    <select name=engine aria-label="Clip engine">
+      <option value=clipinn>Find the best moments</option>
+      <option value=raw>Just cut a time range</option>
+    </select>
+    <label><input type=checkbox name=notify_details value=1> Send captions to Telegram</label>
+  </div>
+  <div class=opts id=range hidden>
+    <label>from <input type=text name=start_s value=0 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
+    <label>to <input type=text name=end_s value=30 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
+    <span class=hint>seconds</span>
+  </div>
+  <button>Make my clips</button>
+  <p class=hint style="margin:0">Usually 15&ndash;20 minutes. We&rsquo;ll message you when it&rsquo;s ready.</p>
+</form>
+
+<div id=rows>{{ROWS}}</div>
+</div>
+
 <script>
-// Refresh only the rows. A full page reload every 3s wiped whatever you were typing
-// and threw away scroll position — unusable on a phone. Poll only while something is
-// actually in flight, and back off when the tab is hidden.
-async function tick() {
+// Time range only matters to the raw engine — hide it otherwise rather than asking
+// for numbers the chosen engine ignores.
+const sel = document.querySelector('select[name=engine]'), range = document.getElementById('range');
+function sync(){ range.hidden = sel.value !== 'raw'; }
+sel.addEventListener('change', sync); sync();
+
+// Refresh only the results. A full page reload wiped whatever was typed and threw
+// away scroll position — unusable on a phone, which is how this gets used.
+async function tick(){
   if (document.hidden) return;
   try {
-    const r = await fetch('/rows', {cache: 'no-store'});
+    const r = await fetch('/rows', {cache:'no-store'});
     if (r.ok) document.getElementById('rows').innerHTML = await r.text();
   } catch (e) { /* a dropped poll is not worth interrupting the page for */ }
 }
 setInterval(tick, 3000);
 </script>"""
 
-def _title_flag(c):
-    """A generated title that asserts something the clip never said must not look
-    ready to post. Unchecked is shown too — silence would read as approval."""
+WARN_SVG = ('<svg width=11 height=11 viewBox="0 0 24 24" fill=none stroke="#fbbf24" '
+            'stroke-width=2.5 stroke-linecap=round style="flex-shrink:0;margin-top:1px">'
+            '<path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3'
+            'L13.7 3.9a2 2 0 00-3.4 0z"/></svg>')
+
+PLAY_SVG = ('<div class=play><span><svg width=17 height=17 viewBox="0 0 24 24" '
+            'fill="#1c1917"><path d="M8 5v14l11-7z"/></svg></span></div>')
+
+# Stage names are engine vocabulary. A person waiting wants to know what is happening
+# to THEIR video, so each stage gets a sentence instead.
+STAGE_TEXT = {
+    "queued": "Waiting its turn",
+    "downloading": "Fetching your video",
+    "clipping": "Cutting your clip",
+    "running": "Working on it",
+}
+
+
+def esc(s):
+    return (str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def clip_card(job_id, i, c):
+    dur = c.get("duration_s")
+    flag = ""
+    why = ""
     if c.get("title_supported") is False:
-        return f'<div class=warn><b>title not supported by the clip</b> — {c.get("title_problem","")}</div>'
-    if c.get("title_supported") is None and "title_supported" in c:
-        return '<div class=warn>title unverified</div>'
-    return ""
-
-
-def row(j):
-    err = f'<div class=err>{(j["error"] or "")[:200]}</div>' if j["error"] else ""
-    clips = json.loads(j["clips_json"]) if j["clips_json"] else []
-    links = "".join(
+        flag = f'<div class=flag>{WARN_SVG}<span>Check the title</span></div>'
+        why = f'<div class=why>{esc(c.get("title_problem"))}</div>'
+    elif c.get("title_supported") is None and "title_supported" in c:
+        flag = f'<div class=flag>{WARN_SVG}<span>Title unchecked</span></div>'
+    badge = f'<span class="dur mono">{dur:.0f}s</span>' if dur else ""
+    title = f'<div class=title>{esc(c.get("title"))}</div>' if c.get("title") else ""
+    return (
         f'<div class=clip>'
-        f'<a href="/download/{j["id"]}/{i}?inline=1">&#9654; play</a> '
-        f'<a href="/download/{j["id"]}/{i}">&#11015; save</a> '
-        f'<span class=meta>{c.get("duration_s") or "?"}s'
-        f'{" · score " + str(c["score"]) if c.get("score") else ""}</span>'
-        f'{"<div class=t>" + c["title"] + "</div>" if c.get("title") else ""}'
-        f'{_title_flag(c)}</div>'
-        for i, c in enumerate(clips))
-    if j["status"] == "paused":
-        links += '<div class=err>needs a scoring decision (no LLM key)</div>'
-    return (f'<tr><td>{j["id"]}<td>{j["url"][:48]}{err}<td>{j["engine"]}'
-            f'<td class={j["status"]}>{j["status"]}<td>{links}</tr>')
+        f'<a class=thumb href="/download/{job_id}/{i}?inline=1">'
+        f'<img src="/thumb/{job_id}/{i}" alt="" loading=lazy>{PLAY_SVG}'
+        f'{badge}{flag}</a>'
+        f'{title}{why}'
+        f'<a class=save href="/download/{job_id}/{i}">Save</a>'
+        f'</div>')
+
+
+def job_block(j):
+    clips = json.loads(j["clips_json"]) if j["clips_json"] else []
+    out = [f'<div class=job><div class=src>{esc(j["url"])}</div>']
+
+    if j["status"] in ("queued", "running"):
+        started = j["started_at"] or j["created_at"]
+        mins = int((time.time() - started) // 60)
+        elapsed = f"{mins} min so far" if mins else "just started"
+        out.append(
+            f'<div class=working><div class=spin></div><div>'
+            f'<b>{STAGE_TEXT.get(j["stage"], "Working on it")}</b>'
+            f'<span>{elapsed} &middot; we&rsquo;ll ping you</span></div></div>')
+    elif j["status"] == "failed":
+        out.append(f'<div class="note bad">Couldn&rsquo;t finish this one.<br>'
+                   f'{esc((j["error"] or "")[:200])}</div>')
+    elif j["status"] == "paused":
+        out.append('<div class="note warn">Waiting on a scoring decision.</div>')
+
+    if clips:
+        out.append('<div class=grid>')
+        out += [clip_card(j["id"], i, c) for i, c in enumerate(clips)]
+        out.append('</div>')
+    elif j["status"] == "done":
+        out.append('<div class="note warn">Finished, but no clips passed the bar.</div>')
+
+    out.append('</div>')
+    return "".join(out)
+
+
+def render_rows():
+    jobs = db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 12").fetchall()
+    if not jobs:
+        return '<div class=empty>No clips yet. Paste a link above.</div>'
+    return "".join(job_block(j) for j in jobs)
 
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    jobs = db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 25").fetchall()
-    return PAGE % "".join(row(j) for j in jobs)
+    # ponytail: str.replace, not %-formatting - the CSS is full of literal
+    # percent signs (width:100%) and every one would need escaping.
+    return PAGE.replace("{{ROWS}}", render_rows())
+
 
 @app.get("/rows", response_class=HTMLResponse)
 def rows():
-    jobs = db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 25").fetchall()
-    return "".join(row(j) for j in jobs)
+    return render_rows()
 
 
 @app.post("/jobs")
@@ -128,10 +295,36 @@ async def submit(request: Request):
                notify_details=bool(f.get("notify_details")))
     return RedirectResponse("/", status_code=303)
 
+
 @app.get("/jobs/{job_id}")
 def status(job_id: int):
     j = get_job(job_id)
     return JSONResponse(dict(j) if j else {"error": "not found"}, status_code=200 if j else 404)
+
+
+def _clip_path(job_id, idx):
+    j = get_job(job_id)
+    clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
+    if idx >= len(clips) or not clips[idx].get("file"):
+        return None
+    return clips[idx]["file"]
+
+
+@app.get("/thumb/{job_id}/{idx}")
+def thumb(job_id: int, idx: int):
+    path = _clip_path(job_id, idx)
+    if not path or not os.path.exists(path):
+        return Response(status_code=404)
+    out = MEDIA / "thumbs" / f"{job_id}-{idx}.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        poster(path, out)
+    except Exception:
+        # A missing poster must not take the card down — the clip itself still plays.
+        return Response(status_code=404)
+    return FileResponse(out, media_type="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
 
 @app.get("/download/{job_id}/{idx}")
 def download(job_id: int, idx: int, inline: int = 0):
@@ -140,14 +333,13 @@ def download(job_id: int, idx: int, inline: int = 0):
     On a phone, an attachment lands in Files and stops there. Playing it inline lets
     you long-press and save straight to Photos, which is what you actually want.
     """
-    j = get_job(job_id)
-    clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
-    if idx >= len(clips) or not clips[idx].get("file"):
+    path = _clip_path(job_id, idx)
+    if not path:
         return JSONResponse({"error": "not ready"}, status_code=404)
-    path = clips[idx]["file"]
     if inline:
         return FileResponse(path, media_type="video/mp4")
     return FileResponse(path, filename=f"clipable-{job_id}-{idx+1}.mp4")
+
 
 @app.get("/healthz")
 def healthz():

@@ -1,0 +1,115 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+  <style>
+    body{margin:0;font-family:'IBM Plex Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+    a{color:#b8adf7;text-decoration:none} a:hover{color:#d3ccfa}
+    .mono{font-family:'IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+  </style>
+</helmet>
+
+<div style="width:390px;height:844px;background:#0a0a0b;color:#ededef;display:flex;flex-direction:column;overflow:hidden">
+
+  <!-- header -->
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px 12px;border-bottom:1px solid rgba(255,255,255,.07)">
+    <div style="display:flex;align-items:center;gap:9px">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7c6aef" stroke-width="2" stroke-linecap="round"><path d="M4 4v16l7-5 7 5V4z"/></svg>
+      <span style="font-size:15px;font-weight:600;letter-spacing:-.01em">ClipAble</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:rgba(52,211,153,.12)">
+      <span style="width:6px;height:6px;border-radius:50%;background:#34d399"></span>
+      <span style="font-size:11px;color:#34d399;font-weight:500">worker live</span>
+    </div>
+  </div>
+
+  <!-- input -->
+  <div style="padding:16px 20px 14px;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;gap:8px">
+      <div style="flex-grow:1;height:44px;display:flex;align-items:center;padding:0 12px;background:#101012;border:1px solid rgba(255,255,255,.11);border-radius:7px;font-size:13.5px;color:#5d5d64">Paste a video link</div>
+      <div style="width:64px;height:44px;display:flex;align-items:center;justify-content:center;background:#7c6aef;border-radius:7px;font-size:13.5px;font-weight:600;color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.18)">Clip</div>
+    </div>
+  </div>
+
+  <!-- ACTIVE JOB — the point of this direction -->
+  <div style="margin:0 20px 18px;padding:15px;background:#141416;border:1px solid rgba(255,255,255,.11);border-radius:10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:3px">
+      <span style="font-size:13.5px;font-weight:500">Beard vs Denmark's biggest pizza</span>
+      <span class="mono" style="font-size:11px;color:#8b8b92">08:41</span>
+    </div>
+    <div class="mono" style="font-size:11px;color:#5d5d64;margin-bottom:13px">job 7 · clipinn</div>
+
+    <!-- stage rail: real stages, not a spinner -->
+    <div style="display:flex;flex-direction:column;gap:9px">
+      <div style="display:flex;align-items:center;gap:9px">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+        <span style="font-size:12px;color:#8b8b92;flex-grow:1">transcript</span>
+        <span class="mono" style="font-size:11px;color:#5d5d64">61 captions · 17s</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:9px">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+        <span style="font-size:12px;color:#8b8b92;flex-grow:1">download</span>
+        <span class="mono" style="font-size:11px;color:#5d5d64">33.8 MB</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:9px">
+        <span style="width:14px;height:14px;border-radius:50%;border:2px solid rgba(124,106,239,.35);border-top-color:#7c6aef"></span>
+        <span style="font-size:12px;color:#ededef;font-weight:500;flex-grow:1">scoring candidates</span>
+        <span class="mono" style="font-size:11px;color:#b8adf7">104 / 168</span>
+      </div>
+      <div style="height:3px;background:rgba(255,255,255,.07);border-radius:2px;overflow:hidden;margin:1px 0 2px 23px">
+        <div style="width:62%;height:100%;background:#7c6aef;border-radius:2px"></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:9px;opacity:.4">
+        <span style="width:14px;height:14px;border-radius:50%;border:1.5px dashed rgba(255,255,255,.22)"></span>
+        <span style="font-size:12px;color:#5d5d64">render 9:16</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- results -->
+  <div style="padding:0 20px;display:flex;align-items:center;justify-content:space-between;margin-bottom:11px">
+    <span style="font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#b8adf7">Ready · 6 clips</span>
+    <span class="mono" style="font-size:11px;color:#5d5d64">job 6</span>
+  </div>
+
+  <div style="padding:0 20px;display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:10px">
+
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div style="aspect-ratio:9/16;border-radius:8px;background:linear-gradient(160deg,#2a2340,#141416);border:1px solid rgba(255,255,255,.11);position:relative;display:flex;align-items:flex-end;padding:7px">
+        <span class="mono" style="font-size:10px;color:#ededef;background:rgba(10,10,11,.75);padding:2px 5px;border-radius:4px">8.2</span>
+      </div>
+      <span style="font-size:11px;color:#8b8b92;line-height:1.35">Fires back at contract claims</span>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div style="aspect-ratio:9/16;border-radius:8px;background:linear-gradient(160deg,#23303f,#141416);border:1px solid rgba(255,255,255,.11);position:relative;display:flex;align-items:flex-end;padding:7px">
+        <span class="mono" style="font-size:10px;color:#ededef;background:rgba(10,10,11,.75);padding:2px 5px;border-radius:4px">8.3</span>
+      </div>
+      <span style="font-size:11px;color:#8b8b92;line-height:1.35">'He speaks with no authority'</span>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div style="aspect-ratio:9/16;border-radius:8px;background:linear-gradient(160deg,#3a2c22,#141416);border:1px solid rgba(251,191,36,.35);position:relative;display:flex;align-items:flex-end;padding:7px">
+        <span class="mono" style="font-size:10px;color:#ededef;background:rgba(10,10,11,.75);padding:2px 5px;border-radius:4px">7.4</span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" style="position:absolute;top:7px;right:7px"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg>
+      </div>
+      <span style="font-size:11px;color:#8b8b92;line-height:1.35">Zoo Animal Challenge</span>
+    </div>
+  </div>
+
+  <!-- the flag, explained -->
+  <div style="margin:13px 20px 0;padding:10px 12px;background:rgba(251,191,36,.12);border-radius:8px;display:flex;gap:9px">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" style="flex-shrink:0;margin-top:1px"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg>
+    <span style="font-size:11.5px;color:#fbbf24;line-height:1.45">Title claims a "challenge" the transcript never mentions. Rewrite before posting.</span>
+  </div>
+
+</div>
+</x-dc>
+</body>
+</html>

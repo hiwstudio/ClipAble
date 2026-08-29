@@ -1,0 +1,14 @@
+{
+  "artboards": [
+    { "file": "Main.dc.html",        "x": 0,    "y": 0, "w": 390, "h": 844, "title": "A — Control Room" },
+    { "file": "StudioLight.dc.html", "x": 560,  "y": 0, "w": 390, "h": 844, "title": "B — Studio Light" },
+    { "file": "CreatorSoft.dc.html", "x": 1120, "y": 0, "w": 390, "h": 844, "title": "C — Creator Soft" }
+  ],
+  "annotations": [
+    { "id": "a-note", "x": 0, "y": -190, "w": 390, "text": "A — CONTROL ROOM (dark, technical)\n\nBets that pipeline visibility IS the product. Real stages, real numbers: 61 captions in 17s, 104 of 168 candidates scored. Nothing here is a decorative progress bar.\n\nFor: watching a 19-minute job and trusting it.\nAgainst: reads as a tool for engineers. Least warm of the three." },
+    { "id": "b-note", "x": 560, "y": -190, "w": 390, "text": "B — STUDIO LIGHT (light, credible)\n\nTitle-first list rather than a thumbnail grid, because the decision you actually make about a clip is textual: is this title honest, is this quote strong. Progress collapses to one quiet line.\n\nFor: reading titles and captions before posting.\nAgainst: the clips themselves are small. Least exciting to look at." },
+    { "id": "c-note", "x": 1120, "y": -190, "w": 390, "text": "C — CREATOR SOFT (warm, direct)\n\nOne obvious action, big 9:16 cards, plain language: 'Finding your best moments', 'About 8 minutes left'. The clip is the hero.\n\nFor: fastest path from link to posted clip.\nAgainst: hides the pipeline detail that makes ClipAble different. Least information per screen." },
+    { "id": "shared", "x": 0, "y": 900, "w": 950, "text": "All three carry real content from your finished jobs: job 7 mid-run at 08:41, job 6's boxing clips with their actual rubric scores, and the flagged 'Zoo Animal Challenge' title that DeepSeek wrote and the gate caught.\n\nThat warning is designed into all three on purpose. An unsupported title is a normal state of this product, not an error page — if the design only looks good when everything is clean, it is the wrong design.\n\nStatic mockups, not clickable." }
+  ],
+  "launch": { "view": "canvas" }
+}
