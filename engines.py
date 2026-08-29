@@ -78,7 +78,65 @@ def clipinn(job, workdir):
             "paused": not completed, "project_dir": str(pdir), "clips": clips}
 
 
-ENGINES = {"raw": raw, "clipinn": clipinn}
+def restyle(job, workdir):
+    """Re-render ONE existing clip in a different layout.
+
+    The expensive work is already done: the segment for this moment is on disk and
+    the moment itself was chosen and scored. Only the 9:16 render is redone, which
+    is under a minute against the ~19 the original job took. That is what makes the
+    style picker a choice rather than a bet.
+
+    Reads the ENGINE's clips.json rather than what ClipAble stored, because rendering
+    needs start_ms/end_ms/candidate_id that the display copy has no reason to keep.
+    """
+    os.environ["AGENT_OPERATOR"] = "0"
+    if str(CLIPINN_ROOT) not in sys.path:
+        sys.path.insert(0, str(CLIPINN_ROOT))
+    from clipinn import config, render, styles
+
+    style = (job["style"] or "blur").strip().lower()
+    if style not in styles.STYLES:
+        raise ValueError(f"unknown style {style!r}; have {', '.join(styles.STYLES)}")
+
+    pdir = Path(config.PROJECTS_DIR) / f"clipable-{job['parent_job']}"
+    clips = json.loads((pdir / "clips.json").read_text(encoding="utf-8"))["clips"]
+    idx = job["parent_clip"]
+    if idx >= len(clips):
+        raise ValueError(f"clip {idx} does not exist in job {job['parent_job']}")
+    c = dict(clips[idx])
+
+    # candidate_id keys the downloaded segment and lives only in moments.json;
+    # match on the time span, which is stable across both files.
+    moments = json.loads((pdir / "moments.json").read_text(encoding="utf-8"))
+    cand = next((m.get("candidate_id") for m in moments
+                 if m.get("start_ms") == c["start_ms"] and m.get("end_ms") == c["end_ms"]),
+                c["clip_id"])
+    segment = pdir / "segments" / f"{cand}.mp4"
+    if not segment.exists():
+        raise RuntimeError(
+            f"the source segment for this clip is gone ({segment.name}); "
+            "re-run the original job to fetch it again")
+
+    c["candidate_id"] = cand
+    c["download_offset_s"] = min(config.SEGMENT_PAD_S, c["start_ms"] / 1000)
+    config.STYLE = style
+
+    # each style renders into its own folder: render_clip skips an existing output,
+    # so sharing one folder would hand back the original layout unchanged.
+    out = render.render_clip(c, segment, pdir / "clips" / style)
+
+    return {"acq_method": f"restyle:{style}", "src_bytes": None, "paused": False,
+            "project_dir": str(pdir),
+            "clips": [{"file": str(Path(out).resolve()),
+                       "duration_s": c.get("duration_s"), "score": c.get("score"),
+                       "title": c.get("suggested_title", ""),
+                       "hook": c.get("hook_text", ""), "caption": c.get("caption", ""),
+                       "hashtags": c.get("hashtags", []),
+                       "title_supported": c.get("title_supported"),
+                       "title_problem": c.get("title_problem", "")}]}
+
+
+ENGINES = {"raw": raw, "clipinn": clipinn, "restyle": restyle}
 
 
 # Human labels for the engine's style names. Anything the engine gains that is not

@@ -78,6 +78,21 @@ def test_style_picker():
     assert 'value="face" checked' in html, "the selected style must be the one asked for"
 
 
+def test_restyle_job():
+    """A restyle must carry which clip it re-renders, or the worker cannot find it."""
+    import tempfile, pathlib
+    import core
+    core.DB = pathlib.Path(tempfile.mkdtemp()) / "t.db"
+    jid = core.create_job("http://x/v", engine="restyle", style="face",
+                          parent_job=6, parent_clip=2)
+    j = core.get_job(jid)
+    assert j["engine"] == "restyle" and j["style"] == "face"
+    assert j["parent_job"] == 6 and j["parent_clip"] == 2, "lost the clip reference"
+    # a normal job carries no parent - the columns must be optional, not defaulted to 0
+    j2 = core.get_job(core.create_job("http://x/v"))
+    assert j2["parent_job"] is None and j2["parent_clip"] is None
+
+
 if __name__ == "__main__":
-    test_clip(); test_queue(); test_title_flag(); test_style_picker()
+    test_clip(); test_queue(); test_title_flag(); test_style_picker(); test_restyle_job()
     print("OK")

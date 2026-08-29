@@ -142,6 +142,12 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .save{height:44px;display:flex;align-items:center;justify-content:center;
   background:var(--surface);border:1px solid var(--line);border-radius:999px;
   font-size:12.5px;font-weight:800;color:var(--accent-ink)}
+.acts{display:flex;gap:8px}
+.acts .save{flex-grow:1}
+.restyle{width:44px;height:44px;flex-shrink:0;display:flex;align-items:center;
+  justify-content:center;background:var(--surface);border:1px solid var(--line);
+  border-radius:999px;color:var(--accent-ink)}
+.restyle:active{transform:scale(.96)}
 .why{font-size:11.5px;color:var(--warn-ink);background:var(--warn-bg);
   padding:7px 9px;border-radius:8px;line-height:1.4}
 .note{padding:14px 16px;border-radius:var(--r-card);font-size:13px;line-height:1.45}
@@ -279,21 +285,33 @@ def clip_card(job_id, i, c):
         f'<img src="/thumb/{job_id}/{i}" alt="" loading=lazy>{PLAY_SVG}'
         f'{badge}{flag}</a>'
         f'{title}{why}'
+        f'<div class=acts>'
         f'<a class=save href="/download/{job_id}/{i}">Save</a>'
+        f'<a class=restyle href="/restyle/{job_id}/{i}" title="Re-render in another layout">'
+        f'<svg width=15 height=15 viewBox="0 0 24 24" fill=none stroke=currentColor '
+        f'stroke-width=2.2 stroke-linecap=round stroke-linejoin=round>'
+        f'<path d="M3 12a9 9 0 0114.6-7M21 12a9 9 0 01-14.6 7"/>'
+        f'<path d="M17 2v5h-5M7 22v-5h5"/></svg></a>'
+        f'</div>'
         f'</div>')
 
 
 def job_block(j):
     clips = json.loads(j["clips_json"]) if j["clips_json"] else []
-    out = [f'<div class=job><div class=src>{esc(j["url"])}</div>']
+    # a restyle job is about a clip, not a URL - say which look it is trying
+    label = (f'Restyled &middot; {esc((j["style"] or "").title())}'
+             if j["engine"] == "restyle" else esc(j["url"]))
+    out = [f'<div class=job><div class=src>{label}</div>']
 
     if j["status"] in ("queued", "running"):
         started = j["started_at"] or j["created_at"]
         mins = int((time.time() - started) // 60)
         elapsed = f"{mins} min so far" if mins else "just started"
+        stage_text = ("Re-rendering your clip" if j["engine"] == "restyle"
+                      else STAGE_TEXT.get(j["stage"], "Working on it"))
         out.append(
             f'<div class=working><div class=spin></div><div>'
-            f'<b>{STAGE_TEXT.get(j["stage"], "Working on it")}</b>'
+            f'<b>{stage_text}</b>'
             f'<span>{elapsed} &middot; we&rsquo;ll ping you</span></div></div>')
     elif j["status"] == "failed":
         out.append(f'<div class="note bad">Couldn&rsquo;t finish this one.<br>'
@@ -391,6 +409,59 @@ def download(job_id: int, idx: int, inline: int = 0):
     if inline:
         return FileResponse(path, media_type="video/mp4")
     return FileResponse(path, filename=f"clipable-{job_id}-{idx+1}.mp4")
+
+
+
+RESTYLE_PAGE = """<!doctype html><meta charset=utf-8><title>Restyle &middot; ClipAble</title>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<link rel=stylesheet href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap">
+<style>{{CSS}}
+.back{display:inline-flex;align-items:center;gap:6px;min-height:44px;font-size:14px;
+  font-weight:700;color:var(--ink-2)}
+.preview{width:120px;border-radius:var(--r-clip);display:block;margin:0 auto 4px}
+</style>
+<div class=wrap>
+<a class=back href="/">&larr; Back</a>
+<form method=post action="/restyle/{{JOB}}/{{IDX}}">
+  <img class=preview src="/thumb/{{JOB}}/{{IDX}}" alt="">
+  <h1>Try another look</h1>
+  <p class=hint style="margin:0">{{TITLE}}</p>
+  <div id=styles><div class=styleset>{{STYLES}}</div></div>
+  <button>Re-render this clip</button>
+  <p class=hint style="margin:0">Under a minute &mdash; the video is already downloaded.</p>
+</form>
+</div>"""
+
+
+def _css():
+    """Reuse the one stylesheet rather than keeping a second copy in sync."""
+    return PAGE.split("<style>", 1)[1].split("</style>", 1)[0]
+
+
+@app.get("/restyle/{job_id}/{idx}", response_class=HTMLResponse)
+def restyle_form(job_id: int, idx: int):
+    j = get_job(job_id)
+    clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
+    if idx >= len(clips):
+        return HTMLResponse("no such clip", status_code=404)
+    current = j["style"] or "blur"
+    return (RESTYLE_PAGE
+            .replace("{{CSS}}", _css())
+            .replace("{{STYLES}}", style_picker(current))
+            .replace("{{TITLE}}", esc(clips[idx].get("title") or ""))
+            .replace("{{JOB}}", str(job_id)).replace("{{IDX}}", str(idx)))
+
+
+@app.post("/restyle/{job_id}/{idx}")
+async def restyle_submit(job_id: int, idx: int, request: Request):
+    f = dict(parse_qsl((await request.body()).decode()))
+    j = get_job(job_id)
+    if not j:
+        return JSONResponse({"error": "no such job"}, status_code=404)
+    create_job(j["url"], engine="restyle", style=f.get("style") or "blur",
+               parent_job=job_id, parent_clip=idx,
+               notify_details=bool(j["notify_details"]))
+    return RedirectResponse("/", status_code=303)
 
 
 @app.get("/healthz")

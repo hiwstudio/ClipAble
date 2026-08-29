@@ -41,6 +41,9 @@ MIGRATIONS = [
     ("telegram_chat_id", "TEXT"),
     ("notify_details", "INTEGER NOT NULL DEFAULT 0"),
     ("style", "TEXT NOT NULL DEFAULT 'blur'"),
+    # a restyle job points back at the clip it re-renders
+    ("parent_job", "INTEGER"),
+    ("parent_clip", "INTEGER"),
 ]
 
 
@@ -125,12 +128,13 @@ def probe(path):
 
 
 def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
-               style="blur"):
+               style="blur", parent_job=None, parent_clip=None):
     c = db()
     cur = c.execute(
-        "INSERT INTO jobs(url,start_s,end_s,engine,notify_details,style,created_at)"
-        " VALUES(?,?,?,?,?,?,?)",
-        (url, start_s, end_s, engine, int(notify_details), style, time.time()))
+        "INSERT INTO jobs(url,start_s,end_s,engine,notify_details,style,"
+        "parent_job,parent_clip,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (url, start_s, end_s, engine, int(notify_details), style,
+         parent_job, parent_clip, time.time()))
     return cur.lastrowid
 
 def get_job(job_id):
