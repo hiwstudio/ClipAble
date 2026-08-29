@@ -53,8 +53,12 @@ def process(c, job):
                time.time(), jid))
     log(jid, status, f"{len(clips)} clip(s) in {time.time()-t0:.0f}s")
     if status == "done":
-        notify.send(notify.job_message(job, clips, details=bool(job["notify_details"])),
-                    chat_id=job["telegram_chat_id"])
+        sent = notify.send(
+            notify.job_message(job, clips, details=bool(job["notify_details"])),
+            chat_id=job["telegram_chat_id"])
+        # Log the outcome either way. A silent success is indistinguishable from a
+        # notification that never ran, which is how a whole job finished without one.
+        log(jid, "notified" if sent else "NOT notified")
 
 
 def main():
