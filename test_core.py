@@ -177,7 +177,37 @@ def test_options_reach_the_engine():
     assert fresh.MIN_CLIP_SECONDS == 30 and fresh.SUB_STYLE == "word"
 
 
+
+
+def test_upload_naming_is_not_trusted():
+    """An uploaded filename is attacker input and must not escape the directory."""
+    import io, types, app
+    class FakeUp:
+        def __init__(self, name, data=b"x" * 10):
+            self.filename = name
+            self.file = io.BytesIO(data)
+
+    dest = app.save_upload(FakeUp("../../../evil.mp4"))
+    assert dest.parent == app.UPLOAD_DIR, "upload escaped its directory"
+    assert "evil" not in dest.name, "the supplied name was reused"
+    dest.unlink(missing_ok=True)
+
+    for bad in ("payload.exe", "notes.txt", "noext"):
+        try:
+            app.save_upload(FakeUp(bad))
+            raise AssertionError(f"{bad} should have been refused")
+        except app.HTTPException:
+            pass
+
+    try:
+        app.save_upload(FakeUp("empty.mp4", b""))
+        raise AssertionError("an empty upload should be refused")
+    except app.HTTPException:
+        pass
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
+    test_upload_naming_is_not_trusted()
     print("OK")

@@ -14,7 +14,7 @@ import secrets
 import time
 from urllib.parse import parse_qsl
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse, Response)
 
@@ -98,6 +98,12 @@ button:active{transform:scale(.98)}
 .opts select{width:auto;height:44px;font-size:14px}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .hint{font-size:12.5px;color:var(--ink-3)}
+.upload{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;
+  border:1px dashed var(--line);border-radius:10px;cursor:pointer;
+  font-size:13px;color:var(--ink-2)}
+.upload input{position:absolute;opacity:0;width:0;height:0}
+.upload.has{border-style:solid;border-color:var(--accent);color:var(--accent-ink);
+  background:var(--accent-bg)}
 details#adv{border-top:1px solid var(--line);padding-top:12px}
 details#adv summary{font-size:13px;font-weight:700;color:var(--accent-ink);
   cursor:pointer;min-height:44px;display:flex;align-items:center}
@@ -195,13 +201,19 @@ details#adv summary::marker{color:var(--ink-3)}
   </div>
 </header>
 
-<form method=post action=/jobs>
+<form method=post action=/jobs enctype="multipart/form-data">
   <h1>What are we clipping?</h1>
-  <input type=url name=url placeholder="Paste a video link" required>
+  <input type=url name=url placeholder="Paste a video link">
+  <label class=upload>
+    <input type=file name=upload accept="video/*">
+    <span>or choose a video from this device</span>
+  </label>
   <div class=opts>
-    <select name=engine aria-label="Clip engine">
+    <select name=engine aria-label="What to make">
       <option value=clipinn>Find the best moments</option>
-      <option value=raw>Just cut a time range</option>
+      <option value=raw>Cut a time range</option>
+      <option value=reframe>Reframe the whole video</option>
+      <option value=cutreframe>Highlight reel</option>
     </select>
     <label><input type=checkbox name=notify_details value=1> Send captions to Telegram</label>
   </div>
@@ -262,6 +274,18 @@ const layouts = document.getElementById('layouts');
 function sync(){
   range.hidden = sel.value !== 'raw';   // only a time-range cut needs numbers
 }
+
+// Show the chosen filename, and stop requiring a URL once a file is picked.
+const up = document.querySelector('input[name=upload]');
+const urlBox = document.querySelector('input[name=url]');
+up.addEventListener('change', () => {
+  const f = up.files[0];
+  const label = up.closest('.upload');
+  label.classList.toggle('has', !!f);
+  label.querySelector('span').textContent =
+    f ? f.name : 'or choose a video from this device';
+  urlBox.required = !f;
+});
 
 // Format picks whether there IS a 9:16 layout to choose.
 const fmt = document.querySelectorAll('input[name=format]');
@@ -326,6 +350,39 @@ document.addEventListener('click', async (e) => {
 
 setInterval(tick, 3000);
 </script>"""
+
+UPLOAD_DIR = MEDIA / "uploads"
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024      # 2 GB
+CHUNK = 1024 * 1024
+
+
+def save_upload(upload):
+    """Stream an uploaded video to disk.
+
+    Streamed in chunks and size-capped: reading a multi-gigabyte upload into memory
+    would take the worker down with the web tier, and this box runs both.
+    The name is rebuilt from scratch — a filename is attacker-controlled input and
+    must never be trusted to stay inside its directory.
+    """
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    ext = os.path.splitext(upload.filename or "")[1].lower()
+    if ext not in (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"):
+        raise HTTPException(400, f"unsupported video file type: {ext or 'none'}")
+    dest = UPLOAD_DIR / f"{int(time.time())}-{secrets.token_hex(4)}{ext}"
+    written = 0
+    with open(dest, "wb") as fh:
+        while chunk := upload.file.read(CHUNK):
+            written += len(chunk)
+            if written > MAX_UPLOAD_BYTES:
+                fh.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, "that video is larger than 2 GB")
+            fh.write(chunk)
+    if not written:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, "that file was empty")
+    return dest
+
 
 WARN_SVG = ('<svg width=11 height=11 viewBox="0 0 24 24" fill=none stroke="#fbbf24" '
             'stroke-width=2.5 stroke-linecap=round style="flex-shrink:0;margin-top:1px">'
@@ -494,33 +551,40 @@ def rows():
 
 @app.post("/jobs")
 async def submit(request: Request):
-    # ponytail: parse the urlencoded body directly. Both Form(...) and request.form()
-    # hard-require python-multipart, a dependency earned only when file uploads exist.
-    f = dict(parse_qsl((await request.body()).decode()))
-    url = (f.get("url") or "").strip()
-    if not url:
-        return JSONResponse({"error": "url required"}, status_code=400)
-    end = f.get("end_s")
+    form = await request.form()
+
     def num(key, cast):
-        v = (f.get(key) or "").strip()
+        v = (form.get(key) or "").strip()
         try:
             return cast(v) if v else None
         except ValueError:
             return None          # a junk number falls back to the engine default
 
-    create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
-               engine=f.get("engine") or "raw",
-               notify_details=bool(f.get("notify_details")),
-               style=("original" if f.get("format") == "original"
-                      else (f.get("style") or "blur")),
-               captions_pos=f.get("captions_pos"),
-               subtitles_pos=f.get("subtitles_pos"),
-               sub_style=f.get("sub_style"),
-               font=f.get("font"),
+    upload = form.get("upload")
+    source_file = None
+    if upload is not None and getattr(upload, "filename", ""):
+        source_file = str(save_upload(upload))
+
+    url = (form.get("url") or "").strip()
+    if not url and not source_file:
+        return JSONResponse({"error": "paste a link or choose a file"}, status_code=400)
+
+    end = form.get("end_s")
+    create_job(url or f"file://{source_file}",
+               float(form.get("start_s") or 0), float(end) if end else None,
+               engine=form.get("engine") or "raw",
+               notify_details=bool(form.get("notify_details")),
+               style=("original" if form.get("format") == "original"
+                      else (form.get("style") or "blur")),
+               captions_pos=form.get("captions_pos"),
+               subtitles_pos=form.get("subtitles_pos"),
+               sub_style=form.get("sub_style"),
+               font=form.get("font"),
                max_clips=num("max_clips", int),
                min_score=num("min_score", float),
                clip_min_s=num("clip_min_s", int),
-               clip_max_s=num("clip_max_s", int))
+               clip_max_s=num("clip_max_s", int),
+               source_file=source_file)
     return RedirectResponse("/", status_code=303)
 
 
