@@ -19,6 +19,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse, Response)
 
 from core import MEDIA, db, create_job, get_job, poster
+from engines import available_styles
 
 app = FastAPI(title="ClipAble")
 
@@ -97,6 +98,20 @@ button:active{transform:scale(.98)}
 .opts select{width:auto;height:44px;font-size:14px}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .hint{font-size:12.5px;color:var(--ink-3)}
+.lbl{display:block;font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:8px;
+  letter-spacing:.02em}
+.styleset{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.styleset input{position:absolute;opacity:0;pointer-events:none}
+.styleset label{display:flex;flex-direction:column;align-items:center;gap:6px;
+  padding:10px 4px;min-height:44px;background:var(--bg);border:1px solid var(--line);
+  border-radius:12px;cursor:pointer;text-align:center;
+  transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease)}
+.styleset label:active{transform:scale(.98)}
+.styleset input:checked+label{border-color:var(--accent);background:var(--accent-bg)}
+.styleset input:focus-visible+label{outline:2px solid var(--accent);outline-offset:2px}
+.styleset .nm{font-size:11px;font-weight:700;color:var(--ink-2);line-height:1.2}
+.styleset input:checked+label .nm{color:var(--accent-ink)}
+.styleset svg{display:block}
 
 .job{margin-bottom:28px}
 .working{padding:16px;background:var(--accent-bg);border-radius:var(--r-card);
@@ -159,6 +174,10 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
     </select>
     <label><input type=checkbox name=notify_details value=1> Send captions to Telegram</label>
   </div>
+  <div id=styles>
+    <span class=lbl>Look</span>
+    <div class=styleset>{{STYLES}}</div>
+  </div>
   <div class=opts id=range hidden>
     <label>from <input type=text name=start_s value=0 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
     <label>to <input type=text name=end_s value=30 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
@@ -175,7 +194,12 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 // Time range only matters to the raw engine — hide it otherwise rather than asking
 // for numbers the chosen engine ignores.
 const sel = document.querySelector('select[name=engine]'), range = document.getElementById('range');
-function sync(){ range.hidden = sel.value !== 'raw'; }
+const styles = document.getElementById('styles');
+function sync(){
+  const raw = sel.value === 'raw';
+  range.hidden = !raw;      // only the raw engine reads a time range
+  styles.hidden = raw;      // only clipinn renders a 9:16 layout
+}
 sel.addEventListener('change', sync); sync();
 
 // Refresh only the results. A full page reload wiped whatever was typed and threw
@@ -207,9 +231,35 @@ STAGE_TEXT = {
     "running": "Working on it",
 }
 
-
 def esc(s):
     return (str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+# Each style changes the SHAPE of the frame, so the picker draws that shape. A word
+# like "blur" does not tell you the video ends up in a band with the picture doubled
+# above and below it; a 9:16 diagram does, at a glance, on a phone.
+STYLE_ICONS = {
+    "blur": ('<rect x="1" y="1" width="34" height="52" rx="4" fill="#efe9e2"/>'
+             '<rect x="1" y="17" width="34" height="20" fill="#c9c2b8"/>'),
+    "center": ('<rect x="1" y="1" width="34" height="52" rx="4" fill="#c9c2b8"/>'),
+    "split": ('<rect x="1" y="1" width="34" height="52" rx="4" fill="#efe9e2"/>'
+              '<rect x="1" y="1" width="34" height="26" rx="4" fill="#c9c2b8"/>'),
+    "face": ('<rect x="1" y="1" width="34" height="52" rx="4" fill="#c9c2b8"/>'
+             '<circle cx="18" cy="21" r="8" fill="none" stroke="#f97316" stroke-width="2.5"/>'),
+}
+
+
+def style_picker(selected="blur"):
+    out = []
+    for name, label, desc in available_styles():
+        icon = STYLE_ICONS.get(name, STYLE_ICONS["center"])
+        checked = " checked" if name == selected else ""
+        out.append(
+            f'<input type=radio name=style id="st-{name}" value="{name}"{checked}>'
+            f'<label for="st-{name}" title="{esc(desc)}">'
+            f'<svg width=24 height=37 viewBox="0 0 36 54">{icon}</svg>'
+            f'<span class=nm>{esc(label)}</span></label>')
+    return "".join(out)
+
 
 
 def clip_card(job_id, i, c):
@@ -273,7 +323,8 @@ def render_rows():
 def index():
     # ponytail: str.replace, not %-formatting - the CSS is full of literal
     # percent signs (width:100%) and every one would need escaping.
-    return PAGE.replace("{{ROWS}}", render_rows())
+    return (PAGE.replace("{{ROWS}}", render_rows())
+                .replace("{{STYLES}}", style_picker()))
 
 
 @app.get("/rows", response_class=HTMLResponse)
@@ -292,7 +343,8 @@ async def submit(request: Request):
     end = f.get("end_s")
     create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
                engine=f.get("engine") or "raw",
-               notify_details=bool(f.get("notify_details")))
+               notify_details=bool(f.get("notify_details")),
+               style=f.get("style") or "blur")
     return RedirectResponse("/", status_code=303)
 
 

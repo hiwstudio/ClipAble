@@ -46,7 +46,15 @@ def clipinn(job, workdir):
 
     if str(CLIPINN_ROOT) not in sys.path:
         sys.path.insert(0, str(CLIPINN_ROOT))
-    from clipinn import pipeline, config
+    from clipinn import pipeline, config, styles
+
+    # clipinn's CLI sets these module globals before running; the web tier is just
+    # another front end, so it does the same. STYLES is the authority on valid names -
+    # never hardcode the list here, or a new engine style silently stops being offered.
+    style = (job["style"] or "blur").strip().lower()
+    if style not in styles.STYLES:
+        raise ValueError(f"unknown style {style!r}; have {', '.join(styles.STYLES)}")
+    config.STYLE = style
 
     project = f"clipable-{job['id']}"
     completed = pipeline.run(project, job["url"])
@@ -71,3 +79,26 @@ def clipinn(job, workdir):
 
 
 ENGINES = {"raw": raw, "clipinn": clipinn}
+
+
+# Human labels for the engine's style names. Anything the engine gains that is not
+# listed here still appears, using its own docstring - the engine stays the authority.
+STYLE_LABELS = {
+    "blur":   "Blurred background",
+    "center": "Centre crop",
+    "split":  "Split screen",
+    "face":   "Face tracking",
+}
+
+
+def available_styles():
+    """[(name, label, description)] straight from clipinn, so a style added to the
+    engine shows up in the UI without anyone remembering to update a list here."""
+    try:
+        if str(CLIPINN_ROOT) not in sys.path:
+            sys.path.insert(0, str(CLIPINN_ROOT))
+        from clipinn import styles
+        return [(n, STYLE_LABELS.get(n, n.title()), d) for n, d in styles.describe()]
+    except Exception:
+        # The picker must still render if the engine cannot be imported.
+        return [(n, l, "") for n, l in STYLE_LABELS.items()]

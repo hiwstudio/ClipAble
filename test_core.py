@@ -64,6 +64,20 @@ def test_title_flag():
     assert "&lt;script&gt;" in app.clip_card(1, 0, {"title": "<script>"})
 
 
+
+
+def test_style_picker():
+    """Every engine style must be offered, and exactly one preselected."""
+    import app, engines
+    html = app.style_picker("face")
+    names = [n for n, _, _ in engines.available_styles()]
+    assert names, "engine reported no styles at all"
+    for n in names:
+        assert f'value="{n}"' in html, f"style {n} missing from the picker"
+    assert html.count(" checked") == 1, "exactly one style must start selected"
+    assert 'value="face" checked' in html, "the selected style must be the one asked for"
+
+
 if __name__ == "__main__":
-    test_clip(); test_queue(); test_title_flag()
+    test_clip(); test_queue(); test_title_flag(); test_style_picker()
     print("OK")

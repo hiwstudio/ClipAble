@@ -40,6 +40,7 @@ MIGRATIONS = [
     # one, else the default. Accounts and a connect button are the missing pieces.
     ("telegram_chat_id", "TEXT"),
     ("notify_details", "INTEGER NOT NULL DEFAULT 0"),
+    ("style", "TEXT NOT NULL DEFAULT 'blur'"),
 ]
 
 
@@ -123,12 +124,13 @@ def probe(path):
     return (int(nums[0]) if nums else 0), (nums[1] if len(nums) > 1 else 0.0)
 
 
-def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False):
+def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
+               style="blur"):
     c = db()
     cur = c.execute(
-        "INSERT INTO jobs(url,start_s,end_s,engine,notify_details,created_at)"
-        " VALUES(?,?,?,?,?,?)",
-        (url, start_s, end_s, engine, int(notify_details), time.time()))
+        "INSERT INTO jobs(url,start_s,end_s,engine,notify_details,style,created_at)"
+        " VALUES(?,?,?,?,?,?,?)",
+        (url, start_s, end_s, engine, int(notify_details), style, time.time()))
     return cur.lastrowid
 
 def get_job(job_id):
