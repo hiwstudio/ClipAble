@@ -1,12 +1,13 @@
 # Start ClipAble: web + worker.
-#   .\serve.ps1            start if not already running
-#   .\serve.ps1 -Restart   stop both first, then start
+#   .\serve.ps1                  start if not already running
+#   .\serve.ps1 -Restart         stop both first, then start
+#   .\serve.ps1 -Restart -Force  restart even while a job is running
 #
 # -Restart matters more than it looks: a running worker holds the code it was started
 # with. Editing worker.py, engines.py or notify.py changes nothing until it restarts,
 # and the symptom is silent - jobs keep succeeding with the OLD behaviour. That is
 # exactly how a finished job failed to send its Telegram notification.
-param([switch]$Restart)
+param([switch]$Restart, [switch]$Force)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
@@ -18,6 +19,15 @@ $env:PYTHONUNBUFFERED = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
 if ($Restart) {
+  # Other people use this now. Killing the worker mid-job costs someone their whole
+  # run: the orphan requeue restarts it from the beginning, and they just wait again.
+  # Measured the hard way - a restart for a code change threw away may's job.
+  $running = & py running.py
+  if (($running -as [int]) -gt 0 -and -not $Force) {
+    Write-Host "$running job(s) running right now. Restarting would throw that work away."
+    Write-Host "Wait for it, or re-run with -Force to restart anyway."
+    exit 1
+  }
   Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
     Where-Object { $_.CommandLine -match 'worker\.py|uvicorn' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
