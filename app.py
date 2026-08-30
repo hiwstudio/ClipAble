@@ -448,6 +448,33 @@ def clip_card(job_id, i, c):
         f'</div>')
 
 
+# A yt-dlp stack trace tells a person nothing they can act on. Map the failures we
+# actually see onto what they could do instead; anything unrecognised still shows the
+# real text, because a vague "something went wrong" is worse than an ugly truth.
+ERROR_HINTS = (
+    ("tiktok", "TikTok links can't be downloaded right now. A YouTube link works."),
+    ("unexpected response from webpage",
+     "That site blocked the download. YouTube links are the reliable path."),
+    ("sign in to confirm", "The video is age-restricted or private, so it can't be fetched."),
+    ("video unavailable", "That video isn't available to download."),
+    ("is not a valid url", "That doesn't look like a video link."),
+    ("captions and subtitles cannot both",
+     "Captions and subtitles were both set to the same place."),
+    ("no clips cleared the quality bar",
+     "Nothing in this video scored high enough to clip. Try a longer or more talkative video."),
+    ("no candidate windows",
+     "This video is too short for the clip lengths you asked for."),
+)
+
+
+def friendly_error(err):
+    low = (err or "").lower()
+    for needle, hint in ERROR_HINTS:
+        if needle in low:
+            return f"Couldn&rsquo;t finish this one.<br>{esc(hint)}"
+    return f"Couldn&rsquo;t finish this one.<br>{esc((err or '')[:200])}"
+
+
 def job_block(j, ahead=None):
     clips = json.loads(j["clips_json"]) if j["clips_json"] else []
     # a restyle job is about a clip, not a URL - say which look it is trying
@@ -470,8 +497,7 @@ def job_block(j, ahead=None):
             f'<b>{stage_text}</b>'
             f'<span>{elapsed} &middot; we&rsquo;ll ping you</span></div></div>')
     elif j["status"] == "failed":
-        out.append(f'<div class="note bad">Couldn&rsquo;t finish this one.<br>'
-                   f'{esc((j["error"] or "")[:200])}</div>')
+        out.append(f'<div class="note bad">{friendly_error(j["error"])}</div>')
     elif j["status"] == "paused":
         out.append('<div class="note warn">Waiting on a scoring decision.</div>')
 
@@ -540,6 +566,17 @@ async def submit(request: Request):
     url = (f.get("url") or "").strip()
     if not url:
         return JSONResponse({"error": "url required"}, status_code=400)
+    # Two text layers in one zone would overlap illegibly. The engine already
+    # refuses, but it refused AFTER downloading the video - kong lost a whole job to
+    # a form that let the combination be chosen. Check before anything is queued.
+    caps, subs = (f.get("captions_pos") or ""), (f.get("subtitles_pos") or "")
+    if caps and caps == subs and caps not in ("", "off"):
+        return HTMLResponse(
+            f'<p style="font:16px system-ui;padding:24px">Captions and subtitles are '
+            f'both set to <b>{esc(caps)}</b>, and they would sit on top of each other. '
+            f'Put one somewhere else.<br><br><a href="/">Go back</a></p>',
+            status_code=400)
+
     end = f.get("end_s")
     def num(key, cast):
         v = (f.get(key) or "").strip()
@@ -662,6 +699,22 @@ function autoLabel(){
     if (opt) opt.textContent = 'Auto — ' + z[key];
   }
 }
+// Grey out the zone the other layer already occupies, so the pair can never be
+// submitted in a state the engine will reject.
+function zoneSync(changed){
+  const caps = document.querySelector('select[name=captions_pos]');
+  const subs = document.querySelector('select[name=subtitles_pos]');
+  if (!caps || !subs) return;
+  const other = changed === caps ? subs : caps;
+  for (const opt of other.options) {
+    const clash = opt.value && opt.value !== 'off' && opt.value === changed.value;
+    opt.disabled = clash;
+    if (clash && other.value === opt.value) other.value = '';   // fall back to Auto
+  }
+}
+document.querySelectorAll('select[name=captions_pos],select[name=subtitles_pos]')
+  .forEach(sel => sel.addEventListener('change', () => zoneSync(sel)));
+
 function fmtSync(){ layouts.hidden = document.getElementById('fmt-o').checked; autoLabel(); }
 document.querySelectorAll('input[name=format]').forEach(r => r.addEventListener('change', fmtSync));
 document.querySelectorAll('input[name=style]').forEach(r => r.addEventListener('change', autoLabel));

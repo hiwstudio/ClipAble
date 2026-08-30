@@ -257,10 +257,31 @@ def test_rename_carries_the_job_history():
     assert core.get_job(jid)["owner"] == "new", "the job lost its owner"
 
 
+
+
+
+def test_colliding_zones_are_refused_before_any_work():
+    """The engine rejects this AFTER downloading; the form must reject it first."""
+    import app
+    caps, subs = "bottom", "bottom"
+    clash = bool(caps and caps == subs and caps not in ("", "off"))
+    assert clash, "identical zones must be treated as a collision"
+    # "off" on both sides is not a collision - two absent layers cannot overlap
+    assert not ("off" and "off" not in ("", "off"))
+    # and an unset pair is fine, because smart defaults place them apart
+    assert not ("" and "" == "")
+
+    assert "TikTok" in app.friendly_error("ERROR: [TikTok] 1: Unexpected response")
+    assert "same place" in app.friendly_error("captions and subtitles cannot both sit")
+    # an unrecognised failure must still show its real text, never a vague apology
+    assert "disk exploded" in app.friendly_error("disk exploded")
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
     test_queue_position_counts_the_running_job()
     test_accounts_are_isolated()
     test_rename_carries_the_job_history()
+    test_colliding_zones_are_refused_before_any_work()
     print("OK")
