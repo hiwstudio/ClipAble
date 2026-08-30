@@ -5,6 +5,7 @@
   py accounts.py add <name> --password <pw>
   py accounts.py passwd <name>         # new password for an existing account
   py accounts.py claim <name>          # give this account every unowned job
+  py accounts.py rename <old> <new>    # keeps the password and the job history
 
 Each account only ever sees the jobs it submitted.
 """
@@ -27,6 +28,7 @@ def main():
     a = sub.add_parser("add"); a.add_argument("name"); a.add_argument("--password")
     p = sub.add_parser("passwd"); p.add_argument("name"); p.add_argument("--password")
     c = sub.add_parser("claim"); c.add_argument("name")
+    r = sub.add_parser("rename"); r.add_argument("old"); r.add_argument("new")
     args = ap.parse_args()
 
     if args.cmd == "list":
@@ -57,6 +59,23 @@ def main():
             sys.exit(f"no such account: {args.name}")
         print(f"account : {args.name.strip().lower()}")
         print(f"password: {pw}")
+        return
+
+    if args.cmd == "rename":
+        old, new = args.old.strip().lower(), args.new.strip().lower()
+        conn = core.db()
+        if not conn.execute("SELECT 1 FROM users WHERE name=?", (old,)).fetchone():
+            sys.exit(f"no such account: {old}")
+        if conn.execute("SELECT 1 FROM users WHERE name=?", (new,)).fetchone():
+            sys.exit(f"{new} already exists")
+        # jobs.owner stores the NAME, so the rename has to move both or the account
+        # silently loses its history. One transaction, or neither change lands.
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE users SET name=? WHERE name=?", (new, old))
+        moved = conn.execute("UPDATE jobs SET owner=? WHERE owner=?",
+                             (new, old)).rowcount
+        conn.execute("COMMIT")
+        print(f"{old} -> {new} (password unchanged, {moved} job(s) carried over)")
         return
 
     if args.cmd == "claim":

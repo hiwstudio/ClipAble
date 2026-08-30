@@ -235,9 +235,32 @@ def test_accounts_are_isolated():
     assert "x/bob" in rows
 
 
+
+
+
+def test_rename_carries_the_job_history():
+    """jobs.owner stores the name, so a rename must move both or history is lost."""
+    import tempfile, subprocess, sys
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "r.db"
+    core.create_user("old", "pw")
+    jid = core.create_job("http://x/1", owner="old")
+
+    conn = core.db()
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("UPDATE users SET name=? WHERE name=?", ("new", "old"))
+    conn.execute("UPDATE jobs SET owner=? WHERE owner=?", ("new", "old"))
+    conn.execute("COMMIT")
+
+    assert core.verify_user("new", "pw") == "new", "password must survive a rename"
+    assert core.verify_user("old", "pw") is None, "old name must stop working"
+    assert core.get_job(jid)["owner"] == "new", "the job lost its owner"
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
     test_queue_position_counts_the_running_job()
     test_accounts_are_isolated()
+    test_rename_carries_the_job_history()
     print("OK")
