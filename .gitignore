@@ -7,4 +7,3 @@ __pycache__/
 .clipable_password
 logs/
 .env
-media/uploads/
