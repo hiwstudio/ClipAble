@@ -1,0 +1,72 @@
+"""Create and manage ClipAble accounts.  There is deliberately no sign-up page.
+
+  py accounts.py list
+  py accounts.py add <name>            # generates a password and prints it once
+  py accounts.py add <name> --password <pw>
+  py accounts.py passwd <name>         # new password for an existing account
+  py accounts.py claim <name>          # give this account every unowned job
+
+Each account only ever sees the jobs it submitted.
+"""
+import argparse, secrets, string, sys
+
+import core
+
+ALPHABET = string.ascii_lowercase + string.digits
+
+
+def new_password(n=4):
+    """Four short words-worth of entropy, easy to read aloud, hard to guess."""
+    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(4)) for _ in range(n))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
+    a = sub.add_parser("add"); a.add_argument("name"); a.add_argument("--password")
+    p = sub.add_parser("passwd"); p.add_argument("name"); p.add_argument("--password")
+    c = sub.add_parser("claim"); c.add_argument("name")
+    args = ap.parse_args()
+
+    if args.cmd == "list":
+        rows = core.list_users()
+        if not rows:
+            print("no accounts yet")
+            return
+        for r in rows:
+            n = core.db().execute("SELECT COUNT(*) n FROM jobs WHERE owner=?",
+                                  (r["name"],)).fetchone()["n"]
+            print(f"  {r['name']:<12} {n} job(s)")
+        return
+
+    if args.cmd == "add":
+        pw = args.password or new_password()
+        try:
+            core.create_user(args.name, pw)
+        except Exception as e:
+            sys.exit(f"could not create {args.name}: {e}")
+        print(f"account : {args.name.strip().lower()}")
+        print(f"password: {pw}")
+        print("\nShown once. Write it down now.")
+        return
+
+    if args.cmd == "passwd":
+        pw = args.password or new_password()
+        if not core.set_password(args.name, pw):
+            sys.exit(f"no such account: {args.name}")
+        print(f"account : {args.name.strip().lower()}")
+        print(f"password: {pw}")
+        return
+
+    if args.cmd == "claim":
+        name = args.name.strip().lower()
+        if not core.db().execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+            sys.exit(f"no such account: {name}")
+        cur = core.db().execute(
+            "UPDATE jobs SET owner=? WHERE owner IS NULL OR owner=''", (name,))
+        print(f"{cur.rowcount} existing job(s) now belong to {name}")
+
+
+if __name__ == "__main__":
+    main()

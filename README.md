@@ -59,6 +59,34 @@ Same two URLs failed on every repeat, same one succeeded at full 1080p. The gati
 per-video, not a random rate limit -- which is worse, because a user pastes one specific
 URL and expects that one to work.
 
+## Accounts
+
+There is no sign-up page, by design. Accounts are made from the command line:
+
+    py accounts.py list
+    py accounts.py add <name>          # prints a generated password ONCE
+    py accounts.py passwd <name>       # reset it
+    py accounts.py claim <name>        # hand every unowned job to that account
+
+Each account only ever sees the jobs it submitted: the listing, downloads, thumbnails,
+restyle and /healthz are all filtered by owner, and another account's job id returns
+404 rather than "forbidden" - saying "forbidden" would confirm the job exists.
+
+Log in with the account NAME as username. An empty username no longer works.
+
+Passwords are pbkdf2-sha256, 240k rounds, per-user salt. Verification runs the
+derivation even for accounts that do not exist, so a wrong name and a wrong password
+take the same time and the reply cannot be used to enumerate accounts.
+
+## Starting automatically
+
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\ClipAble.cmd` runs
+serve.ps1 at logon. Task Scheduler needs admin; the Startup folder does not.
+
+The Tailscale funnel is a persistent service and returns on its own, so only the web
+and worker processes need starting. Both refuse to run twice, so a manual serve.ps1
+afterwards is harmless.
+
 ## Serving it from this machine
 
 The worker has to run here anyway — the residential IP is what YouTube answers. So the

@@ -1,5 +1,5 @@
 """ClipAble slice: acquisition + clip + job store. Shared by app.py, worker.py, acqtest.py."""
-import os, sqlite3, subprocess, time, shutil, glob
+import glob, hashlib, os, secrets, shutil, sqlite3, subprocess, time
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at REAL NOT NULL, started_at REAL, finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, id);
+CREATE TABLE IF NOT EXISTS users (
+  name TEXT PRIMARY KEY,
+  salt BLOB NOT NULL,
+  hash BLOB NOT NULL,
+  telegram_chat_id TEXT,
+  created_at REAL NOT NULL
+);
 """
 
 MIGRATIONS = [
@@ -56,6 +63,9 @@ MIGRATIONS = [
     ("clip_max_s", "INTEGER"),
     ("split_image", "TEXT"),
     ("source_file", "TEXT"),       # an uploaded file instead of a URL
+    # Who submitted it. Everything a person can see or act on is filtered by this,
+    # so it is the one column that must never be NULL on a new row.
+    ("owner", "TEXT"),
 ]
 
 
@@ -143,8 +153,57 @@ OPTION_COLUMNS = ("captions_pos", "subtitles_pos", "sub_style", "font", "max_cli
                   "min_score", "clip_min_s", "clip_max_s", "split_image", "source_file")
 
 
+# --- accounts -------------------------------------------------------------
+# No self-signup: accounts are created from the command line by the operator.
+# pbkdf2 from the standard library - a password store is not the place to be
+# clever, and a real KDF with a per-user salt is the whole requirement.
+PBKDF_ROUNDS = 240_000
+
+
+def _derive(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF_ROUNDS)
+
+
+def create_user(name, password, telegram_chat_id=None):
+    name = name.strip().lower()
+    if not name or not password:
+        raise ValueError("both a name and a password are required")
+    salt = secrets.token_bytes(16)
+    db().execute(
+        "INSERT INTO users(name,salt,hash,telegram_chat_id,created_at) VALUES(?,?,?,?,?)",
+        (name, salt, _derive(password, salt), telegram_chat_id, time.time()))
+    return name
+
+
+def set_password(name, password):
+    salt = secrets.token_bytes(16)
+    cur = db().execute("UPDATE users SET salt=?, hash=? WHERE name=?",
+                       (salt, _derive(password, salt), name.strip().lower()))
+    return cur.rowcount == 1
+
+
+def verify_user(name, password):
+    """Return the account name on success, else None.
+
+    Always runs the derivation, even when the account does not exist, so the reply
+    takes the same time either way and cannot be used to discover valid names.
+    """
+    row = db().execute("SELECT * FROM users WHERE name=?",
+                       ((name or "").strip().lower(),)).fetchone()
+    salt = row["salt"] if row else bytes(16)
+    expected = row["hash"] if row else bytes(32)
+    ok = secrets.compare_digest(_derive(password or "", salt), expected)
+    return row["name"] if (row and ok) else None
+
+
+def list_users():
+    return db().execute("SELECT name, telegram_chat_id, created_at "
+                        "FROM users ORDER BY name").fetchall()
+
+
 def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
-               style="blur", parent_job=None, parent_clip=None, **options):
+               style="blur", parent_job=None, parent_clip=None, owner=None,
+               **options):
     """Extra keyword args are the engine options in OPTION_COLUMNS.
 
     Unknown keys raise rather than being dropped: a silently ignored option is the
@@ -154,9 +213,9 @@ def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
     if bad:
         raise TypeError(f"unknown job option(s): {', '.join(sorted(bad))}")
     cols = ["url", "start_s", "end_s", "engine", "notify_details", "style",
-            "parent_job", "parent_clip", "created_at"]
+            "parent_job", "parent_clip", "owner", "created_at"]
     vals = [url, start_s, end_s, engine, int(notify_details), style,
-            parent_job, parent_clip, time.time()]
+            parent_job, parent_clip, owner, time.time()]
     for k, v in options.items():
         if v is not None:
             cols.append(k)

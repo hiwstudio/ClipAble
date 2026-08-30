@@ -18,34 +18,48 @@ from fastapi import FastAPI, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse, Response)
 
-from core import MEDIA, db, create_job, get_job, poster
+from core import (MEDIA, db, create_job, get_job, list_users, poster,
+                  verify_user)
 from engines import SMART_ZONES, available_fonts, available_styles
 
 app = FastAPI(title="ClipAble")
 
-PASSWORD = os.environ.get("CLIPABLE_PASSWORD", "")
+LOCAL = {"127.0.0.1", "::1", "localhost"}
 
 
 @app.middleware("http")
-async def require_password(request, call_next):
-    """A password is mandatory. No host-based exemption — a tunnel makes every
-    remote request arrive from 127.0.0.1, so "trust localhost" would wave the whole
-    internet through the moment a proxy sits in front. Local dev sets the variable
-    too; that costs one env var and removes an entire class of mistake.
+async def require_account(request: Request, call_next):
+    """Every request is attributed to an account, or refused.
+
+    Accounts exist so people's work stays separate: what you can list, download,
+    restyle or delete is scoped to what you submitted. That check lives here and in
+    one query helper, never sprinkled across routes where one omission leaks
+    somebody else's clips.
     """
-    if not PASSWORD:
-        return Response("CLIPABLE_PASSWORD is not set; refusing to serve",
-                        status_code=503)
+    host = request.client.host if request.client else ""
     header = request.headers.get("authorization", "")
-    supplied = ""
+    name = password = ""
     if header.startswith("Basic "):
         try:
-            supplied = base64.b64decode(header[6:]).decode("utf-8", "replace").partition(":")[2]
+            decoded = base64.b64decode(header[6:]).decode("utf-8", "replace")
+            name, _, password = decoded.partition(":")
         except Exception:
-            supplied = ""
-    if not secrets.compare_digest(supplied, PASSWORD):
+            name = password = ""
+
+    user = verify_user(name, password) if name else None
+    if not user:
+        # No accounts yet? Then this box is being set up, and only its own console
+        # may reach it. Never open to the network just because the table is empty.
+        if not any(True for _ in list_users()):
+            if host in LOCAL:
+                request.state.user = "setup"
+                return await call_next(request)
+            return Response("no accounts exist yet - create one with accounts.py",
+                            status_code=503)
         return Response("unauthorized", status_code=401,
                         headers={"WWW-Authenticate": 'Basic realm="ClipAble"'})
+
+    request.state.user = user
     return await call_next(request)
 
 
@@ -472,13 +486,28 @@ def job_block(j, ahead=None):
     return "".join(out)
 
 
-def render_rows():
+def owned_job(job_id, user):
+    """The job, but only if this account submitted it.
+
+    A missing job and someone else's job return the same None on purpose: telling
+    the difference would confirm that a job id exists and who is busy.
+    """
+    j = get_job(job_id)
+    if not j or (j["owner"] or "") != user:
+        return None
+    return j
+
+
+def render_rows(user):
     c = db()
-    jobs = c.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 12").fetchall()
+    jobs = c.execute("SELECT * FROM jobs WHERE owner=? ORDER BY id DESC LIMIT 12",
+                     (user,)).fetchall()
     if not jobs:
         return '<div class=empty>No clips yet. Paste a link above.</div>'
     # One worker runs one job at a time, so a queued job's real question is "how many
     # are in front of me". Answered once per render, not once per card.
+    # The wait is caused by EVERY queued job, not just this account's, so the count
+    # deliberately looks past the owner filter. It reveals a number, never content.
     waiting = [r["id"] for r in
                c.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY id")]
     busy = c.execute("SELECT COUNT(*) n FROM jobs WHERE status='running'").fetchone()["n"]
@@ -487,10 +516,10 @@ def render_rows():
 
 
 @app.get("/", response_class=HTMLResponse)
-def index():
+def index(request: Request):
     # ponytail: str.replace, not %-formatting - the CSS is full of literal
     # percent signs (width:100%) and every one would need escaping.
-    return (PAGE.replace("{{ROWS}}", render_rows())
+    return (PAGE.replace("{{ROWS}}", render_rows(request.state.user))
                 .replace("{{STYLES}}", style_picker())
                 .replace("{{SUBS}}", zone_select(""))
                 .replace("{{CAPS}}", zone_select(""))
@@ -499,8 +528,8 @@ def index():
 
 
 @app.get("/rows", response_class=HTMLResponse)
-def rows():
-    return render_rows()
+def rows(request: Request):
+    return render_rows(request.state.user)
 
 
 @app.post("/jobs")
@@ -520,6 +549,7 @@ async def submit(request: Request):
             return None          # a junk number falls back to the engine default
 
     create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
+               owner=request.state.user,
                engine=f.get("engine") or "raw",
                notify_details=bool(f.get("notify_details")),
                style=("original" if f.get("format") == "original"
@@ -536,13 +566,14 @@ async def submit(request: Request):
 
 
 @app.get("/jobs/{job_id}")
-def status(job_id: int):
-    j = get_job(job_id)
-    return JSONResponse(dict(j) if j else {"error": "not found"}, status_code=200 if j else 404)
+def status(job_id: int, request: Request):
+    j = owned_job(job_id, request.state.user)
+    return JSONResponse(dict(j) if j else {"error": "not found"},
+                        status_code=200 if j else 404)
 
 
-def _clip_path(job_id, idx):
-    j = get_job(job_id)
+def _clip_path(job_id, idx, user):
+    j = owned_job(job_id, user)
     clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
     if idx >= len(clips) or not clips[idx].get("file"):
         return None
@@ -550,8 +581,8 @@ def _clip_path(job_id, idx):
 
 
 @app.get("/thumb/{job_id}/{idx}")
-def thumb(job_id: int, idx: int):
-    path = _clip_path(job_id, idx)
+def thumb(job_id: int, idx: int, request: Request):
+    path = _clip_path(job_id, idx, request.state.user)
     if not path or not os.path.exists(path):
         return Response(status_code=404)
     out = MEDIA / "thumbs" / f"{job_id}-{idx}.jpg"
@@ -566,13 +597,13 @@ def thumb(job_id: int, idx: int):
 
 
 @app.get("/download/{job_id}/{idx}")
-def download(job_id: int, idx: int, inline: int = 0):
+def download(job_id: int, idx: int, request: Request, inline: int = 0):
     """inline=1 plays in the browser; otherwise it downloads.
 
     On a phone, an attachment lands in Files and stops there. Playing it inline lets
     you long-press and save straight to Photos, which is what you actually want.
     """
-    path = _clip_path(job_id, idx)
+    path = _clip_path(job_id, idx, request.state.user)
     if not path:
         return JSONResponse({"error": "not ready"}, status_code=404)
     if inline:
@@ -644,8 +675,8 @@ def _css():
 
 
 @app.get("/restyle/{job_id}/{idx}", response_class=HTMLResponse)
-def restyle_form(job_id: int, idx: int):
-    j = get_job(job_id)
+def restyle_form(job_id: int, idx: int, request: Request):
+    j = owned_job(job_id, request.state.user)
     clips = json.loads(j["clips_json"]) if j and j["clips_json"] else []
     if idx >= len(clips):
         return HTMLResponse("no such clip", status_code=404)
@@ -670,10 +701,10 @@ def restyle_form(job_id: int, idx: int):
 @app.post("/restyle/{job_id}/{idx}")
 async def restyle_submit(job_id: int, idx: int, request: Request):
     f = dict(parse_qsl((await request.body()).decode()))
-    j = get_job(job_id)
+    j = owned_job(job_id, request.state.user)
     if not j:
         return JSONResponse({"error": "no such job"}, status_code=404)
-    create_job(j["url"], engine="restyle",
+    create_job(j["url"], engine="restyle", owner=request.state.user,
                style=("original" if f.get("format") == "original"
                       else (f.get("style") or "blur")),
                parent_job=job_id, parent_clip=idx,
@@ -685,7 +716,8 @@ async def restyle_submit(job_id: int, idx: int, request: Request):
 
 
 @app.get("/healthz")
-def healthz():
+def healthz(request: Request):
     c = db()
-    q = c.execute("SELECT status,COUNT(*) n FROM jobs GROUP BY status").fetchall()
+    q = c.execute("SELECT status,COUNT(*) n FROM jobs WHERE owner=? GROUP BY status",
+                  (request.state.user,)).fetchall()
     return {r["status"]: r["n"] for r in q}

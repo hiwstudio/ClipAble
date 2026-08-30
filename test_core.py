@@ -200,8 +200,44 @@ def test_queue_position_counts_the_running_job():
     assert ahead[c] == 2, f"second queued job should have 2 ahead, got {ahead[c]}"
 
 
+
+
+
+def test_accounts_are_isolated():
+    """One account must never see or reach another's jobs."""
+    import tempfile
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "u.db"
+    core.create_user("ann", "correct-horse")
+    core.create_user("bob", "battery-staple")
+
+    assert core.verify_user("ann", "correct-horse") == "ann"
+    assert core.verify_user("ann", "wrong") is None, "wrong password accepted"
+    assert core.verify_user("ANN", "correct-horse") == "ann", "name should be case-insensitive"
+    assert core.verify_user("nobody", "anything") is None
+    assert core.verify_user("ann", "") is None and core.verify_user("", "x") is None
+
+    # the stored row must not contain the password in any recoverable form
+    row = core.db().execute("SELECT * FROM users WHERE name='ann'").fetchone()
+    assert b"correct-horse" not in bytes(row["hash"]) + bytes(row["salt"])
+
+    a = core.create_job("http://x/ann", owner="ann")
+    b = core.create_job("http://x/bob", owner="bob")
+
+    import app
+    assert app.owned_job(a, "ann")["id"] == a
+    assert app.owned_job(a, "bob") is None, "bob reached ann's job"
+    assert app.owned_job(b, "ann") is None, "ann reached bob's job"
+    assert app.owned_job(9999, "ann") is None
+
+    rows = app.render_rows("bob")
+    assert "x/ann" not in rows, "ann's job leaked into bob's list"
+    assert "x/bob" in rows
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
     test_queue_position_counts_the_running_job()
+    test_accounts_are_isolated()
     print("OK")
