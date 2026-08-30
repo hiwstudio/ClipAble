@@ -434,7 +434,7 @@ def clip_card(job_id, i, c):
         f'</div>')
 
 
-def job_block(j):
+def job_block(j, ahead=None):
     clips = json.loads(j["clips_json"]) if j["clips_json"] else []
     # a restyle job is about a clip, not a URL - say which look it is trying
     label = (f'Restyled &middot; {esc((j["style"] or "").title())}'
@@ -447,6 +447,10 @@ def job_block(j):
         elapsed = f"{mins} min so far" if mins else "just started"
         stage_text = ("Re-rendering your clip" if j["engine"] == "restyle"
                       else STAGE_TEXT.get(j["stage"], "Working on it"))
+        n = (ahead or {}).get(j["id"], 0)
+        if j["status"] == "queued" and n:
+            # "Waiting its turn" for forty minutes reads as broken. A number does not.
+            stage_text = (f'{n} clip{"s" if n > 1 else ""} ahead of yours')
         out.append(
             f'<div class=working><div class=spin></div><div>'
             f'<b>{stage_text}</b>'
@@ -469,10 +473,17 @@ def job_block(j):
 
 
 def render_rows():
-    jobs = db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 12").fetchall()
+    c = db()
+    jobs = c.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 12").fetchall()
     if not jobs:
         return '<div class=empty>No clips yet. Paste a link above.</div>'
-    return "".join(job_block(j) for j in jobs)
+    # One worker runs one job at a time, so a queued job's real question is "how many
+    # are in front of me". Answered once per render, not once per card.
+    waiting = [r["id"] for r in
+               c.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY id")]
+    busy = c.execute("SELECT COUNT(*) n FROM jobs WHERE status='running'").fetchone()["n"]
+    ahead = {jid: waiting.index(jid) + busy for jid in waiting}
+    return "".join(job_block(j, ahead) for j in jobs)
 
 
 @app.get("/", response_class=HTMLResponse)

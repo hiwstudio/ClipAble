@@ -177,7 +177,31 @@ def test_options_reach_the_engine():
     assert fresh.MIN_CLIP_SECONDS == 30 and fresh.SUB_STYLE == "word"
 
 
+
+
+
+def test_queue_position_counts_the_running_job():
+    """A queued job's position must include the one currently being worked on."""
+    import tempfile, app
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "q.db"
+    a = core.create_job("http://x/1", engine="clipinn")
+    b = core.create_job("http://x/2", engine="clipinn")
+    c = core.create_job("http://x/3", engine="clipinn")
+    conn = core.db()
+    conn.execute("UPDATE jobs SET status='running' WHERE id=?", (a,))
+
+    waiting = [r["id"] for r in
+               conn.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY id")]
+    busy = conn.execute("SELECT COUNT(*) n FROM jobs WHERE status='running'").fetchone()["n"]
+    ahead = {jid: waiting.index(jid) + busy for jid in waiting}
+
+    assert ahead[b] == 1, f"first queued job should have 1 ahead (the running one), got {ahead[b]}"
+    assert ahead[c] == 2, f"second queued job should have 2 ahead, got {ahead[c]}"
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
+    test_queue_position_counts_the_running_job()
     print("OK")
