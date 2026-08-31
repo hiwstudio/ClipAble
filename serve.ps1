@@ -12,9 +12,9 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-$pwFile = Join-Path $root ".clipable_password"
-if (-not (Test-Path $pwFile)) { throw "no .clipable_password - refusing to serve without one" }
-$env:CLIPABLE_PASSWORD = (Get-Content $pwFile -Raw).Trim()
+# Auth moved to per-account passwords in the database (accounts.py); the app no
+# longer reads CLIPABLE_PASSWORD at all. Keeping that file/env-var around after the
+# switch is what made a previous outage look password-related when it was not.
 $env:PYTHONUNBUFFERED = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
