@@ -22,13 +22,15 @@ LLM_MODEL = os.environ.get("CLIPABLE_LLM_MODEL", "deepseek/deepseek-v4-flash")
 
 
 def raw(job, workdir):
-    """Cut one chosen time range — and render it with the same layouts as clipinn.
+    """Cut one or more chosen time ranges — same layouts as clipinn, no scoring.
 
     You already know what you want, so nothing is scored. Everything AFTER the
-    choice is the same machinery: the range is fetched as a section (not the whole
-    video), transcribed for that window only, and rendered in the chosen layout.
+    choice is the same machinery: each range is fetched as its own section (not
+    the whole video), transcribed for that window only, and rendered in the
+    chosen layout. Several ranges from one video become several clips on one job,
+    the same shape clipinn already returns.
 
-    Subtitles are earned, not assumed: if the window has no speech worth showing,
+    Subtitles are earned, not assumed: if a window has no speech worth showing,
     the transcript comes back empty and the clip is rendered clean rather than
     stamped with nothing.
     """
@@ -43,33 +45,46 @@ def raw(job, workdir):
     config.STYLE = style
     apply_options(job, config, fonts)
 
-    start_s = float(job["start_s"] or 0)
-    end_s = float(job["end_s"]) if job["end_s"] else start_s + 30
-    if end_s <= start_s:
-        raise ValueError(f"end ({end_s}s) must be after start ({start_s}s)")
+    if job["ranges_json"]:
+        ranges = json.loads(job["ranges_json"])
+    else:
+        ranges = [[job["start_s"] or 0, job["end_s"]]]
+    if not ranges:
+        raise ValueError("no time range given")
 
     workdir.mkdir(parents=True, exist_ok=True)
-    segment = workdir / "section.mp4"
-    if not segment.exists():
-        youtube.download_section(job["url"], int(start_s * 1000), int(end_s * 1000),
-                                 segment)
-
-    clip_row = {
-        "clip_id": "clip_01",
-        "candidate_id": f"range_{int(start_s)}_{int(end_s)}",
-        "start_ms": int(start_s * 1000), "end_ms": int(end_s * 1000),
-        "suggested_title": "", "hook_text": "",
-        # download_section pads by SEGMENT_PAD_S, clamped at the start of the video
-        "download_offset_s": min(config.SEGMENT_PAD_S, start_s),
-    }
     split_image = Path(job["split_image"]) if job["split_image"] else None
-    out = render.render_clip(clip_row, segment, workdir / "clips" / style,
-                             split_image=split_image)
-    h, dur = probe(out)
-    return {"acq_method": f"range:{style}", "src_bytes": os.path.getsize(segment),
-            "paused": False,
-            "clips": [{"file": str(Path(out).resolve()), "duration_s": round(dur, 1),
-                       "height": h}]}
+    clips, total_bytes = [], 0
+    for i, (start_s, end_s) in enumerate(ranges, 1):
+        start_s = float(start_s or 0)
+        end_s = float(end_s) if end_s else start_s + 30
+        if end_s <= start_s:
+            raise ValueError(f"clip {i}: end ({end_s}s) must be after start ({start_s}s)")
+
+        segdir = workdir if len(ranges) == 1 else workdir / f"range_{i}"
+        segdir.mkdir(parents=True, exist_ok=True)
+        segment = segdir / "section.mp4"
+        if not segment.exists():
+            youtube.download_section(job["url"], int(start_s * 1000),
+                                     int(end_s * 1000), segment)
+        total_bytes += os.path.getsize(segment)
+
+        clip_row = {
+            "clip_id": f"clip_{i:02d}",
+            "candidate_id": f"range_{int(start_s)}_{int(end_s)}",
+            "start_ms": int(start_s * 1000), "end_ms": int(end_s * 1000),
+            "suggested_title": "", "hook_text": "",
+            # download_section pads by SEGMENT_PAD_S, clamped at the start of the video
+            "download_offset_s": min(config.SEGMENT_PAD_S, start_s),
+        }
+        out = render.render_clip(clip_row, segment, workdir / "clips" / style,
+                                 split_image=split_image)
+        h, dur = probe(out)
+        clips.append({"file": str(Path(out).resolve()), "duration_s": round(dur, 1),
+                      "height": h})
+
+    return {"acq_method": f"range:{style}", "src_bytes": total_bytes,
+            "paused": False, "clips": clips}
 
 
 def clipinn(job, workdir):

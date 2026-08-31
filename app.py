@@ -195,6 +195,12 @@ details#adv summary::marker{color:var(--ink-3)}
 .src{font-size:12px;color:var(--ink-3);margin-bottom:8px;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
 .empty{text-align:center;padding:44px 20px;color:var(--ink-3);font-size:14px}
+summary{display:flex;align-items:center;gap:6px;list-style:none;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+.chev{transition:transform .15s ease;flex-shrink:0}
+details[open] summary .chev{transform:rotate(180deg)}
+.rangerow{display:flex;align-items:center;gap:10px;margin-top:8px}
+.rangerow .n{font-size:12.5px;color:var(--ink-3);width:44px;flex-shrink:0}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}*{transition:none!important}}
 </style>
 
@@ -233,7 +239,7 @@ details#adv summary::marker{color:var(--ink-3)}
     </div>
   </div>
   <details id=adv>
-    <summary>More options</summary>
+    <summary>More options<svg class=chev width=14 height=14 viewBox="0 0 24 24" fill=none stroke="currentColor" stroke-width=2.4 stroke-linecap=round stroke-linejoin=round><path d="M6 9l6 6 6-6"/></svg></summary>
     <div class=advbody>
       <div class=row>
         <label>Subtitles<select name=subtitles_pos>{{SUBS}}</select></label>
@@ -245,22 +251,24 @@ details#adv summary::marker{color:var(--ink-3)}
           <option value=phrase>Phrase</option></select></label>
         <label>Font<select name=font>{{FONTS}}</select></label>
       </div>
-      <div class=row>
-        <label>Max clips<input type=number name=max_clips min=1 max=20 value=10 class=mono></label>
-        <label>Quality bar<input type=number name=min_score min=0 max=10 step=0.5 value=6.5 class=mono></label>
+      <div id=ai-opts>
+        <div class=row>
+          <label>Max clips<input type=number name=max_clips min=1 max=20 value=10 class=mono></label>
+          <label>Quality bar<input type=number name=min_score min=0 max=10 step=0.5 value=6.5 class=mono></label>
+        </div>
+        <div class=row>
+          <label>Shortest<input type=number name=clip_min_s min=5 max=300 value=30 class=mono></label>
+          <label>Longest<input type=number name=clip_max_s min=10 max=600 value=180 class=mono></label>
+        </div>
+        <p class=hint style="margin:0">Length in seconds. A 60s ceiling keeps every clip inside the Shorts limit.</p>
       </div>
-      <div class=row>
-        <label>Shortest<input type=number name=clip_min_s min=5 max=300 value=30 class=mono></label>
-        <label>Longest<input type=number name=clip_max_s min=10 max=600 value=180 class=mono></label>
+      <div id=range-block hidden>
+        <label>Number of clips<input type=number id=range-count min=1 max=10 value=1 class=mono style="width:70px"></label>
+        <div id=range-rows></div>
+        <p class=hint style="margin:8px 0 0">Seconds into the video. Add more clips to cut several ranges from one link in one go.</p>
       </div>
-      <p class=hint style="margin:0">Length in seconds. A 60s ceiling keeps every clip inside the Shorts limit.</p>
     </div>
   </details>
-  <div class=opts id=range hidden>
-    <label>from <input type=text name=start_s value=0 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
-    <label>to <input type=text name=end_s value=30 size=4 inputmode=numeric class=mono style="width:80px;height:44px"></label>
-    <span class=hint>seconds</span>
-  </div>
   <button>Make my clips</button>
   <p class=hint style="margin:0">Usually 15&ndash;20 minutes. We&rsquo;ll message you when it&rsquo;s ready.</p>
 </form>
@@ -271,10 +279,40 @@ details#adv summary::marker{color:var(--ink-3)}
 <script>
 // Time range only matters to the raw engine — hide it otherwise rather than asking
 // for numbers the chosen engine ignores.
-const sel = document.querySelector('select[name=engine]'), range = document.getElementById('range');
+const sel = document.querySelector('select[name=engine]');
+const rangeBlock = document.getElementById('range-block'), aiOpts = document.getElementById('ai-opts');
+const adv = document.getElementById('adv'), rangeCount = document.getElementById('range-count');
+const rangeRows = document.getElementById('range-rows');
 const layouts = document.getElementById('layouts');
+
+// Every row uses the SAME field names (start_s/end_s) repeated — the server reads
+// them in order and pairs them up, so no indexed naming is needed on either side.
+function renderRanges(){
+  const n = Math.max(1, Math.min(10, parseInt(rangeCount.value, 10) || 1));
+  const prev = [...rangeRows.querySelectorAll('.rangerow')].map(row => {
+    const [a, b] = row.querySelectorAll('input');
+    return [a.value, b.value];
+  });
+  rangeRows.innerHTML = '';
+  for (let i = 0; i < n; i++) {
+    const [from, to] = prev[i] || [i === 0 ? '0' : '', i === 0 ? '30' : ''];
+    const row = document.createElement('div');
+    row.className = 'rangerow';
+    row.innerHTML =
+      `<span class=n>Clip ${i + 1}</span>` +
+      `<label>from <input type=text name=start_s value="${from}" size=4 inputmode=numeric class=mono style="width:70px;height:40px"></label>` +
+      `<label>to <input type=text name=end_s value="${to}" size=4 inputmode=numeric class=mono style="width:70px;height:40px"></label>`;
+    rangeRows.appendChild(row);
+  }
+}
+rangeCount.addEventListener('input', renderRanges);
+renderRanges();
+
 function sync(){
-  range.hidden = sel.value !== 'raw';   // only a time-range cut needs numbers
+  const isRange = sel.value === 'raw';
+  rangeBlock.hidden = !isRange;
+  aiOpts.hidden = isRange;         // AI selection knobs do not apply to a manual cut
+  if (isRange) adv.open = true;    // the fields that matter for this mode live here
 }
 
 // Format picks whether there IS a 9:16 layout to choose.
@@ -562,7 +600,8 @@ def rows(request: Request):
 async def submit(request: Request):
     # ponytail: parse the urlencoded body directly. Both Form(...) and request.form()
     # hard-require python-multipart, a dependency earned only when file uploads exist.
-    f = dict(parse_qsl((await request.body()).decode()))
+    pairs = parse_qsl((await request.body()).decode())
+    f = dict(pairs)   # last-value-wins view, fine for every field except the ranges
     url = (f.get("url") or "").strip()
     if not url:
         return JSONResponse({"error": "url required"}, status_code=400)
@@ -577,7 +616,6 @@ async def submit(request: Request):
             f'Put one somewhere else.<br><br><a href="/">Go back</a></p>',
             status_code=400)
 
-    end = f.get("end_s")
     def num(key, cast):
         v = (f.get(key) or "").strip()
         try:
@@ -585,7 +623,23 @@ async def submit(request: Request):
         except ValueError:
             return None          # a junk number falls back to the engine default
 
-    create_job(url, float(f.get("start_s") or 0), float(end) if end else None,
+    # Multiple time ranges arrive as repeated start_s/end_s fields, in DOM order -
+    # the form renders one pair per clip under the same two names, so no indexed
+    # naming was needed on either side. Zipped back into pairs here.
+    starts = [v for k, v in pairs if k == "start_s"]
+    ends = [v for k, v in pairs if k == "end_s"]
+    ranges = list(zip(starts, ends)) if starts else [("0", "")]
+    ranges_json = None
+    if len(ranges) > 1:
+        try:
+            ranges_json = json.dumps([[float(a or 0), float(b) if b else None]
+                                      for a, b in ranges])
+        except ValueError:
+            return JSONResponse({"error": "one of the time ranges isn't a number"},
+                                status_code=400)
+
+    start_s, end_s = ranges[0]
+    create_job(url, float(start_s or 0), float(end_s) if end_s else None,
                owner=request.state.user,
                engine=f.get("engine") or "raw",
                notify_details=bool(f.get("notify_details")),
@@ -598,7 +652,8 @@ async def submit(request: Request):
                max_clips=num("max_clips", int),
                min_score=num("min_score", float),
                clip_min_s=num("clip_min_s", int),
-               clip_max_s=num("clip_max_s", int))
+               clip_max_s=num("clip_max_s", int),
+               ranges_json=ranges_json)
     return RedirectResponse("/", status_code=303)
 
 

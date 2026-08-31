@@ -66,6 +66,10 @@ MIGRATIONS = [
     # Who submitted it. Everything a person can see or act on is filtered by this,
     # so it is the one column that must never be NULL on a new row.
     ("owner", "TEXT"),
+    # More than one time range from one video, one job, one card - JSON list of
+    # [start_s, end_s] pairs. NULL/absent falls back to the single start_s/end_s
+    # columns, so every job created before this exists still reads correctly.
+    ("ranges_json", "TEXT"),
 ]
 
 
@@ -150,7 +154,8 @@ def probe(path):
 
 
 OPTION_COLUMNS = ("captions_pos", "subtitles_pos", "sub_style", "font", "max_clips",
-                  "min_score", "clip_min_s", "clip_max_s", "split_image", "source_file")
+                  "min_score", "clip_min_s", "clip_max_s", "split_image", "source_file",
+                  "ranges_json")
 
 
 # --- accounts -------------------------------------------------------------

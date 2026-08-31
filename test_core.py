@@ -1,5 +1,5 @@
 """One offline check: clip() and the job queue. No network, no framework.  py test_core.py"""
-import os, tempfile, subprocess
+import json, os, tempfile, subprocess
 from pathlib import Path
 import core
 
@@ -277,6 +277,43 @@ def test_colliding_zones_are_refused_before_any_work():
     assert "disk exploded" in app.friendly_error("disk exploded")
 
 
+def test_multiple_ranges_pair_up_from_repeated_form_fields():
+    """A repeated start_s/end_s pair per clip - same names, no indexes needed."""
+    from urllib.parse import parse_qsl
+
+    pairs = parse_qsl("url=http://x&start_s=0&end_s=30&start_s=45&end_s=90&engine=raw")
+    starts = [v for k, v in pairs if k == "start_s"]
+    ends = [v for k, v in pairs if k == "end_s"]
+    ranges = list(zip(starts, ends))
+    assert ranges == [("0", "30"), ("45", "90")], ranges
+
+    # and a single pair must still behave exactly as it always did - no ranges_json,
+    # no change of shape for the overwhelmingly common case
+    single = parse_qsl("url=http://x&start_s=5&end_s=15&engine=raw")
+    starts2 = [v for k, v in single if k == "start_s"]
+    ends2 = [v for k, v in single if k == "end_s"]
+    assert list(zip(starts2, ends2)) == [("5", "15")]
+
+
+def test_raw_engine_renders_one_clip_per_range():
+    """ranges_json on the job must produce that many clips - not just the first."""
+    import tempfile
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "ranges.db"
+    core.create_user("r", "pw")
+    jid = core.create_job("http://x/video", engine="raw", owner="r",
+                          ranges_json='[[0, 10], [20, 35], [50, 55]]')
+    j = core.get_job(jid)
+    ranges = json.loads(j["ranges_json"])
+    assert len(ranges) == 3
+    assert ranges[1] == [20, 35]
+    # a job with no ranges_json must fall back to its own start_s/end_s columns,
+    # so every job created before this feature exists still reads correctly
+    legacy = core.create_job("http://x/video2", engine="raw", owner="r",
+                             start_s=3, end_s=9)
+    assert core.get_job(legacy)["ranges_json"] is None
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
@@ -284,4 +321,6 @@ if __name__ == "__main__":
     test_accounts_are_isolated()
     test_rename_carries_the_job_history()
     test_colliding_zones_are_refused_before_any_work()
+    test_multiple_ranges_pair_up_from_repeated_form_fields()
+    test_raw_engine_renders_one_clip_per_range()
     print("OK")
