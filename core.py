@@ -1,5 +1,5 @@
 """ClipAble slice: acquisition + clip + job store. Shared by app.py, worker.py, acqtest.py."""
-import glob, hashlib, os, secrets, shutil, sqlite3, subprocess, time
+import glob, hashlib, json, os, secrets, shutil, sqlite3, subprocess, time
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS users (
   created_at REAL NOT NULL
 );
 """
+
+# NULL = unlimited (alltron). A number = clips allowed per calendar day (kong, may).
+USER_MIGRATIONS = [
+    ("daily_limit", "INTEGER"),
+]
 
 MIGRATIONS = [
     ("engine", "TEXT NOT NULL DEFAULT 'raw'"),
@@ -82,6 +87,10 @@ def db():
     for col, ddl in MIGRATIONS:          # ponytail: additive only, no migration tool
         if col not in have:
             c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {ddl}")
+    have_u = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
+    for col, ddl in USER_MIGRATIONS:
+        if col not in have_u:
+            c.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
     return c
 
 def log(job_id, stage, msg=""):
@@ -202,8 +211,37 @@ def verify_user(name, password):
 
 
 def list_users():
-    return db().execute("SELECT name, telegram_chat_id, created_at "
+    return db().execute("SELECT name, telegram_chat_id, daily_limit, created_at "
                         "FROM users ORDER BY name").fetchall()
+
+
+def set_daily_limit(name, limit):
+    """limit=None means unlimited. Returns False if the account does not exist."""
+    cur = db().execute("UPDATE users SET daily_limit=? WHERE name=?",
+                       (limit, name.strip().lower()))
+    return cur.rowcount == 1
+
+
+def get_daily_limit(name):
+    row = db().execute("SELECT daily_limit FROM users WHERE name=?",
+                       (name,)).fetchone()
+    return row["daily_limit"] if row else None
+
+
+def clips_today(owner):
+    """Clips already produced by this owner since local midnight.
+
+    Counts only DONE jobs' actual clips_json length - a queued or running job's
+    eventual output is not yet real. This machine has exactly one worker, so at
+    most one job is ever in flight; the caller enforces the limit at submission
+    time (clamping max_clips, or refusing a range count that would exceed it),
+    which is what keeps an in-flight job from being double-counted or missed.
+    """
+    cutoff = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    rows = db().execute(
+        "SELECT clips_json FROM jobs WHERE owner=? AND status='done' "
+        "AND created_at>=?", (owner, cutoff)).fetchall()
+    return sum(len(json.loads(r["clips_json"])) for r in rows if r["clips_json"])
 
 
 def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,

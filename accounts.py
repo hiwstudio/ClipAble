@@ -6,6 +6,7 @@
   py accounts.py passwd <name>         # new password for an existing account
   py accounts.py claim <name>          # give this account every unowned job
   py accounts.py rename <old> <new>    # keeps the password and the job history
+  py accounts.py limit <name> <n|none> # clips allowed per day; none = unlimited
 
 Each account only ever sees the jobs it submitted.
 """
@@ -29,6 +30,7 @@ def main():
     p = sub.add_parser("passwd"); p.add_argument("name"); p.add_argument("--password")
     c = sub.add_parser("claim"); c.add_argument("name")
     r = sub.add_parser("rename"); r.add_argument("old"); r.add_argument("new")
+    lim = sub.add_parser("limit"); lim.add_argument("name"); lim.add_argument("value")
     args = ap.parse_args()
 
     if args.cmd == "list":
@@ -39,7 +41,9 @@ def main():
         for r in rows:
             n = core.db().execute("SELECT COUNT(*) n FROM jobs WHERE owner=?",
                                   (r["name"],)).fetchone()["n"]
-            print(f"  {r['name']:<12} {n} job(s)")
+            lim = (f"{r['daily_limit']}/day"
+                  if r["daily_limit"] is not None else "unlimited")
+            print(f"  {r['name']:<12} {n} job(s)  {lim}")
         return
 
     if args.cmd == "add":
@@ -76,6 +80,16 @@ def main():
                              (new, old)).rowcount
         conn.execute("COMMIT")
         print(f"{old} -> {new} (password unchanged, {moved} job(s) carried over)")
+        return
+
+    if args.cmd == "limit":
+        name = args.name.strip().lower()
+        value = None if args.value.strip().lower() == "none" else int(args.value)
+        if value is not None and value < 1:
+            sys.exit("limit must be a positive number of clips, or 'none'")
+        if not core.set_daily_limit(name, value):
+            sys.exit(f"no such account: {name}")
+        print(f"{name}: {value if value is not None else 'unlimited'} clip(s)/day")
         return
 
     if args.cmd == "claim":

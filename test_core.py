@@ -314,6 +314,61 @@ def test_raw_engine_renders_one_clip_per_range():
     assert core.get_job(legacy)["ranges_json"] is None
 
 
+
+
+
+def test_session_cookies_roundtrip_and_reject_tampering():
+    """The whole fix for the logout complaint - it has to actually hold up."""
+    import time as _time
+    import sessions
+
+    cookie = sessions.make_cookie("may")
+    assert sessions.read_cookie(cookie) == "may"
+
+    # a byte flipped anywhere in the signature or payload must be rejected
+    tampered = cookie[:-1] + ("a" if cookie[-1] != "a" else "b")
+    assert sessions.read_cookie(tampered) is None
+
+    assert sessions.read_cookie("") is None
+    assert sessions.read_cookie("garbage") is None
+
+    # an expired cookie (same shape, past timestamp) must not verify
+    import hashlib, hmac
+    payload = b"may." + str(int(_time.time()) - 10).encode()
+    sig = hmac.new(sessions._secret(), payload, hashlib.sha256).digest()
+    expired = sessions._b64(payload) + "." + sessions._b64(sig)
+    assert sessions.read_cookie(expired) is None
+
+    # the signing key must survive across calls - a fresh key every request
+    # would silently invalidate every session that already exists
+    assert sessions._secret() == sessions._secret()
+
+
+def test_daily_limit_counts_clips_not_jobs():
+    """A raw job can produce several clips in one submission - the quota must
+    count clips, not jobs, or a 3-range job would only cost 1 against the limit."""
+    import tempfile
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "quota.db"
+    core.create_user("limited", "pw")
+    core.set_daily_limit("limited", 10)
+    assert core.get_daily_limit("limited") == 10
+    assert core.get_daily_limit("unlimited-account") is None  # no such account
+
+    core.create_user("unlimited", "pw")
+    assert core.get_daily_limit("unlimited") is None  # never limited -> unlimited
+
+    jid = core.create_job("http://x", engine="raw", owner="limited")
+    conn = core.db()
+    conn.execute("UPDATE jobs SET status='done', clips_json=? WHERE id=?",
+                 ('[{"file":"a.mp4"},{"file":"b.mp4"},{"file":"c.mp4"}]', jid))
+    assert core.clips_today("limited") == 3, "must count clips inside the job, not 1"
+
+    # a job still queued or running has produced nothing real yet
+    jid2 = core.create_job("http://x", engine="raw", owner="limited")
+    assert core.clips_today("limited") == 3, "an unfinished job must not count"
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
@@ -323,4 +378,6 @@ if __name__ == "__main__":
     test_colliding_zones_are_refused_before_any_work()
     test_multiple_ranges_pair_up_from_repeated_form_fields()
     test_raw_engine_renders_one_clip_per_range()
+    test_session_cookies_roundtrip_and_reject_tampering()
+    test_daily_limit_counts_clips_not_jobs()
     print("OK")

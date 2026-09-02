@@ -18,8 +18,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse, Response)
 
-from core import (MEDIA, db, create_job, get_job, list_users, poster,
-                  verify_user)
+import sessions
+from core import (MEDIA, clips_today, db, create_job, get_daily_limit, get_job,
+                  list_users, poster, verify_user)
 from engines import SMART_ZONES, available_fonts, available_styles
 
 app = FastAPI(title="ClipAble")
@@ -35,18 +36,31 @@ async def require_account(request: Request, call_next):
     restyle or delete is scoped to what you submitted. That check lives here and in
     one query helper, never sprinkled across routes where one omission leaks
     somebody else's clips.
-    """
-    host = request.client.host if request.client else ""
-    header = request.headers.get("authorization", "")
-    name = password = ""
-    if header.startswith("Basic "):
-        try:
-            decoded = base64.b64decode(header[6:]).decode("utf-8", "replace")
-            name, _, password = decoded.partition(":")
-        except Exception:
-            name = password = ""
 
-    user = verify_user(name, password) if name else None
+    Two ways in: a signed session cookie (browsers - set once at /login, good for
+    60 days, survives closing the tab or backgrounding the phone) or HTTP Basic
+    (curl/API use, kept only as a fallback). Basic Auth was the ONLY mechanism
+    before this: it has no persistence of its own, so mobile browsers routinely
+    dropped it and the site appeared to log people out on its own. It never did -
+    there was simply never a real session to keep.
+    """
+    if request.url.path in ("/login", "/logout"):
+        return await call_next(request)
+
+    host = request.client.host if request.client else ""
+    user = sessions.read_cookie(request.cookies.get(sessions.COOKIE_NAME, ""))
+
+    if not user:
+        header = request.headers.get("authorization", "")
+        name = password = ""
+        if header.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(header[6:]).decode("utf-8", "replace")
+                name, _, password = decoded.partition(":")
+            except Exception:
+                name = password = ""
+        user = verify_user(name, password) if name else None
+
     if not user:
         # No accounts yet? Then this box is being set up, and only its own console
         # may reach it. Never open to the network just because the table is empty.
@@ -56,11 +70,81 @@ async def require_account(request: Request, call_next):
                 return await call_next(request)
             return Response("no accounts exist yet - create one with accounts.py",
                             status_code=503)
+        # A browser navigating in gets the login page; a script/fetch call gets a
+        # plain 401 it can actually handle, rather than a redirect it has to chase.
+        if "text/html" in request.headers.get("accept", ""):
+            return RedirectResponse(f"/login?next={request.url.path}")
         return Response("unauthorized", status_code=401,
                         headers={"WWW-Authenticate": 'Basic realm="ClipAble"'})
 
     request.state.user = user
     return await call_next(request)
+
+
+LOGIN_PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<link rel=preconnect href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel=stylesheet>
+<style>
+:root{{--bg:#faf9f7;--surface:#fff;--line:#e7e3dc;--ink:#1c1917;--ink-2:#6f6a62;
+  --ink-3:#7d766b;--accent:#f97316;--accent-ink:#c2540a;--accent-bg:#fff1e6}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+  background:var(--bg);color:var(--ink);font:500 16px 'Manrope',system-ui,sans-serif}}
+form{{width:min(360px,90vw);background:var(--surface);border:1px solid var(--line);
+  border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:12px}}
+.brand{{display:flex;align-items:center;gap:8px;font-weight:800;font-size:18px;margin-bottom:6px}}
+input{{height:46px;padding:0 14px;background:var(--bg);border:1px solid var(--line);
+  border-radius:10px;font:500 16px 'Manrope',system-ui,sans-serif;color:var(--ink)}}
+button{{height:46px;border:0;border-radius:999px;background:var(--accent);color:#fff;
+  font:700 15px 'Manrope',system-ui,sans-serif;cursor:pointer}}
+.err{{color:var(--accent-ink);font-size:13.5px;background:var(--accent-bg);
+  border-radius:8px;padding:8px 12px}}
+.hint{{font-size:12.5px;color:var(--ink-3);text-align:center;margin-top:2px}}
+</style>
+<form method=post action="/login?next={next}">
+  <div class=brand>
+    <svg width=20 height=20 viewBox="0 0 24 24" fill=none stroke="#f97316" stroke-width=2.2 stroke-linecap=round><path d="M4 4v16l7-5 7 5V4z"/></svg>
+    ClipAble
+  </div>
+  {error}
+  <input name=name placeholder="Username" autocapitalize=off autocorrect=off required autofocus>
+  <input name=password type=password placeholder="Password" required>
+  <button>Log in</button>
+  <p class=hint>Stays signed in on this device for 60 days.</p>
+</form>"""
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(next: str = "/", error: str = ""):
+    err = f'<div class=err>{esc(error)}</div>' if error else ""
+    return LOGIN_PAGE.format(next=esc(next), error=err)
+
+
+@app.post("/login")
+async def login_submit(request: Request):
+    f = dict(parse_qsl((await request.body()).decode()))
+    next_path = f.get("next") or "/"
+    if not next_path.startswith("/"):
+        next_path = "/"           # never redirect off this site
+    user = verify_user(f.get("name", ""), f.get("password", ""))
+    if not user:
+        from urllib.parse import quote
+        return RedirectResponse(
+            f"/login?next={quote(next_path)}&error=" + quote("Wrong username or password."),
+            status_code=303)
+    resp = RedirectResponse(next_path, status_code=303)
+    resp.set_cookie(sessions.COOKIE_NAME, sessions.make_cookie(user),
+                    max_age=sessions.SESSION_DAYS * 86400,
+                    httponly=True, samesite="lax", secure=True)
+    return resp
+
+
+@app.get("/logout")
+def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(sessions.COOKIE_NAME)
+    return resp
 
 
 PAGE = """<!doctype html><meta charset=utf-8><title>ClipAble</title>
@@ -210,8 +294,12 @@ details[open] summary .chev{transform:rotate(180deg)}
     <svg width=20 height=20 viewBox="0 0 24 24" fill=none stroke="#f97316" stroke-width=2.2 stroke-linecap=round><path d="M4 4v16l7-5 7 5V4z"/></svg>
     ClipAble
   </div>
-  <div class=tg title="Telegram notifications on">
-    <svg width=16 height=16 viewBox="0 0 24 24" fill=none stroke="#c2540a" stroke-width=2.2 stroke-linecap=round stroke-linejoin=round><path d="M21 3L3 10.5l7 3 3 7z"/></svg>
+  <div style="display:flex;align-items:center;gap:10px">
+    <span style="font-size:12.5px;color:var(--ink-3)">{{ACCOUNT}}</span>
+    <a href="/logout" style="font-size:12.5px;color:var(--ink-3)">Log out</a>
+    <div class=tg title="Telegram notifications on">
+      <svg width=16 height=16 viewBox="0 0 24 24" fill=none stroke="#c2540a" stroke-width=2.2 stroke-linecap=round stroke-linejoin=round><path d="M21 3L3 10.5l7 3 3 7z"/></svg>
+    </div>
   </div>
 </header>
 
@@ -583,11 +671,16 @@ def render_rows(user):
 def index(request: Request):
     # ponytail: str.replace, not %-formatting - the CSS is full of literal
     # percent signs (width:100%) and every one would need escaping.
+    limit = get_daily_limit(request.state.user)
+    account = esc(request.state.user)
+    if limit is not None:
+        account += f' &middot; {clips_today(request.state.user)}/{limit} today'
     return (PAGE.replace("{{ROWS}}", render_rows(request.state.user))
                 .replace("{{STYLES}}", style_picker())
                 .replace("{{SUBS}}", zone_select(""))
                 .replace("{{CAPS}}", zone_select(""))
                 .replace("{{FONTS}}", font_select())
+                .replace("{{ACCOUNT}}", account)
                 .replace("{{SMART}}", json.dumps(SMART_ZONES)))
 
 
@@ -638,10 +731,34 @@ async def submit(request: Request):
             return JSONResponse({"error": "one of the time ranges isn't a number"},
                                 status_code=400)
 
+    owner = request.state.user
+    engine = f.get("engine") or "raw"
+    max_clips = num("max_clips", int)
+
+    # Daily quota (kong, may). alltron has no daily_limit row value, so this is a
+    # no-op for the account that actually needs to keep working without limit.
+    limit = get_daily_limit(owner)
+    if limit is not None:
+        remaining = limit - clips_today(owner)
+        if remaining <= 0:
+            return HTMLResponse(
+                f'<p style="font:16px system-ui;padding:24px">You&rsquo;ve made your '
+                f'{limit} clips for today. More tomorrow.'
+                f'<br><br><a href="/">Go back</a></p>', status_code=429)
+        if engine == "raw" and len(ranges) > remaining:
+            return HTMLResponse(
+                f'<p style="font:16px system-ui;padding:24px">That&rsquo;s '
+                f'{len(ranges)} clips, but only {remaining} left today. Cut a few, '
+                f'or trim the list.<br><br><a href="/">Go back</a></p>',
+                status_code=429)
+        # clipinn's own selection count is unknown until it runs - cap what it is
+        # ALLOWED to produce instead of discarding finished work after the fact.
+        max_clips = min(max_clips or 10, remaining)
+
     start_s, end_s = ranges[0]
     create_job(url, float(start_s or 0), float(end_s) if end_s else None,
-               owner=request.state.user,
-               engine=f.get("engine") or "raw",
+               owner=owner,
+               engine=engine,
                notify_details=bool(f.get("notify_details")),
                style=("original" if f.get("format") == "original"
                       else (f.get("style") or "blur")),
@@ -649,7 +766,7 @@ async def submit(request: Request):
                subtitles_pos=f.get("subtitles_pos"),
                sub_style=f.get("sub_style"),
                font=f.get("font"),
-               max_clips=num("max_clips", int),
+               max_clips=max_clips,
                min_score=num("min_score", float),
                clip_min_s=num("clip_min_s", int),
                clip_max_s=num("clip_max_s", int),
