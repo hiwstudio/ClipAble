@@ -325,9 +325,19 @@ def test_session_cookies_roundtrip_and_reject_tampering():
     cookie = sessions.make_cookie("may")
     assert sessions.read_cookie(cookie) == "may"
 
-    # a byte flipped anywhere in the signature or payload must be rejected
-    tampered = cookie[:-1] + ("a" if cookie[-1] != "a" else "b")
-    assert sessions.read_cookie(tampered) is None
+    # Tampering must be rejected. NOT by flipping the last base64 character: a
+    # 32-byte signature encodes to 43 base64url chars whose last char carries only
+    # 4 meaningful bits, so e.g. "a" and "b" decode to identical bytes. That made
+    # this test pass 63 times in 64 and fail on the 64th for no real reason.
+    # Tamper the payload, and separately forge a signature under a different key.
+    payload_b64, sig_b64 = cookie.rsplit(".", 1)
+    forged_payload = sessions._b64(b"admin.99999999999")
+    assert sessions.read_cookie(f"{forged_payload}.{sig_b64}") is None,         "a payload swapped under someone else's signature must not verify"
+
+    import hashlib as _h, hmac as _hm
+    wrong_sig = _hm.new(b"not-the-real-key", sessions._unb64(payload_b64),
+                        _h.sha256).digest()
+    assert sessions.read_cookie(f"{payload_b64}.{sessions._b64(wrong_sig)}") is None,         "a signature made with the wrong key must not verify"
 
     assert sessions.read_cookie("") is None
     assert sessions.read_cookie("garbage") is None
@@ -369,6 +379,38 @@ def test_daily_limit_counts_clips_not_jobs():
     assert core.clips_today("limited") == 3, "an unfinished job must not count"
 
 
+def test_quota_reset_forgives_without_rewriting_history():
+    """Forgiving a quota must not touch the jobs themselves - the record of what
+    ran and when has to stay true; only the counting start line moves."""
+    import tempfile, time
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "reset.db"
+    core.create_user("over", "pw")
+    core.set_daily_limit("over", 10)
+
+    jid = core.create_job("http://x", engine="raw", owner="over")
+    core.db().execute("UPDATE jobs SET status='done', clips_json=? WHERE id=?",
+                      ('[{"f":1},{"f":2},{"f":3}]', jid))
+    assert core.clips_today("over") == 3
+    before = dict(core.get_job(jid))
+
+    time.sleep(0.01)
+    assert core.reset_quota("over") is True
+    assert core.clips_today("over") == 0, "reset must clear today's count"
+
+    after = dict(core.get_job(jid))
+    assert after["created_at"] == before["created_at"], "history must not be rewritten"
+    assert after["clips_json"] == before["clips_json"], "the clips must still exist"
+
+    # work done AFTER the reset counts again
+    j2 = core.create_job("http://x", engine="raw", owner="over")
+    core.db().execute("UPDATE jobs SET status='done', clips_json=? WHERE id=?",
+                      ('[{"f":9}]', j2))
+    assert core.clips_today("over") == 1
+
+    assert core.reset_quota("nobody-here") is False
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
@@ -380,4 +422,5 @@ if __name__ == "__main__":
     test_raw_engine_renders_one_clip_per_range()
     test_session_cookies_roundtrip_and_reject_tampering()
     test_daily_limit_counts_clips_not_jobs()
+    test_quota_reset_forgives_without_rewriting_history()
     print("OK")

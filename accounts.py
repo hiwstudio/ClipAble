@@ -7,6 +7,7 @@
   py accounts.py claim <name>          # give this account every unowned job
   py accounts.py rename <old> <new>    # keeps the password and the job history
   py accounts.py limit <name> <n|none> # clips allowed per day; none = unlimited
+  py accounts.py reset-quota <name>    # forgive today's usage, full allowance again
 
 Each account only ever sees the jobs it submitted.
 """
@@ -31,6 +32,7 @@ def main():
     c = sub.add_parser("claim"); c.add_argument("name")
     r = sub.add_parser("rename"); r.add_argument("old"); r.add_argument("new")
     lim = sub.add_parser("limit"); lim.add_argument("name"); lim.add_argument("value")
+    rq = sub.add_parser("reset-quota"); rq.add_argument("name")
     args = ap.parse_args()
 
     if args.cmd == "list":
@@ -80,6 +82,15 @@ def main():
                              (new, old)).rowcount
         conn.execute("COMMIT")
         print(f"{old} -> {new} (password unchanged, {moved} job(s) carried over)")
+        return
+
+    if args.cmd == "reset-quota":
+        name = args.name.strip().lower()
+        if not core.reset_quota(name):
+            sys.exit(f"no such account: {name}")
+        lim = core.get_daily_limit(name)
+        print(f"{name}: today's usage forgiven - "
+              f"{lim if lim is not None else 'unlimited'} clip(s) available again")
         return
 
     if args.cmd == "limit":

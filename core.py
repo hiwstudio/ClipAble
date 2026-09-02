@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS users (
 # NULL = unlimited (alltron). A number = clips allowed per calendar day (kong, may).
 USER_MIGRATIONS = [
     ("daily_limit", "INTEGER"),
+    # An operator-set "today starts here" mark. Clips made before it stop counting
+    # against the quota. This exists so a quota can be forgiven without rewriting
+    # job history - backdating created_at would corrupt the record of what actually
+    # ran and when, to fix something that is really a policy decision.
+    ("quota_reset_at", "REAL"),
 ]
 
 MIGRATIONS = [
@@ -215,6 +220,13 @@ def list_users():
                         "FROM users ORDER BY name").fetchall()
 
 
+def reset_quota(name):
+    """Forgive today's usage for one account. Returns False if no such account."""
+    cur = db().execute("UPDATE users SET quota_reset_at=? WHERE name=?",
+                       (time.time(), name.strip().lower()))
+    return cur.rowcount == 1
+
+
 def set_daily_limit(name, limit):
     """limit=None means unlimited. Returns False if the account does not exist."""
     cur = db().execute("UPDATE users SET daily_limit=? WHERE name=?",
@@ -238,6 +250,11 @@ def clips_today(owner):
     which is what keeps an in-flight job from being double-counted or missed.
     """
     cutoff = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    row = db().execute("SELECT quota_reset_at FROM users WHERE name=?",
+                       (owner,)).fetchone()
+    if row and row["quota_reset_at"]:
+        # a mid-day forgiveness moves the start line forward, never backward
+        cutoff = max(cutoff, row["quota_reset_at"])
     rows = db().execute(
         "SELECT clips_json FROM jobs WHERE owner=? AND status='done' "
         "AND created_at>=?", (owner, cutoff)).fetchall()
