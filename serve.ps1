@@ -37,9 +37,23 @@ if ($Restart) {
 $logs = Join-Path $root "logs"
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 
-# The worker refuses to start a second copy itself (bound port), so re-running this
-# script is safe.
-Start-Process -FilePath "py" -ArgumentList "-m","uvicorn","app:app","--port","8000","--host","127.0.0.1" `
-  -WindowStyle Hidden -RedirectStandardOutput "$logs\web.log" -RedirectStandardError "$logs\web.err"
-Start-Process -FilePath "py" -ArgumentList "worker.py" `
-  -WindowStyle Hidden -RedirectStandardOutput "$logs\worker.log" -RedirectStandardError "$logs\worker.err"
+# Start only what is actually missing. This script runs every few minutes as a
+# watchdog (Task Scheduler task "ClipAble"), so blindly launching both every time
+# would spawn a doomed uvicorn that fails to bind and dump a stack into web.err on
+# every single pass. Checking first keeps the logs readable enough to debug from.
+$procs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+           Where-Object { $_.CommandLine -match 'uvicorn|worker\.py' })
+$webUp = [bool]($procs | Where-Object { $_.CommandLine -match 'uvicorn' })
+$workerUp = [bool]($procs | Where-Object { $_.CommandLine -match 'worker\.py' })
+
+if (-not $webUp) {
+  Start-Process -FilePath "py" -ArgumentList "-m","uvicorn","app:app","--port","8000","--host","127.0.0.1" `
+    -WindowStyle Hidden -RedirectStandardOutput "$logs\web.log" -RedirectStandardError "$logs\web.err"
+  Write-Host "started web"
+}
+if (-not $workerUp) {
+  Start-Process -FilePath "py" -ArgumentList "worker.py" `
+    -WindowStyle Hidden -RedirectStandardOutput "$logs\worker.log" -RedirectStandardError "$logs\worker.err"
+  Write-Host "started worker"
+}
+if ($webUp -and $workerUp) { Write-Host "already running" }
