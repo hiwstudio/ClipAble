@@ -80,6 +80,9 @@ MIGRATIONS = [
     # [start_s, end_s] pairs. NULL/absent falls back to the single start_s/end_s
     # columns, so every job created before this exists still reads correctly.
     ("ranges_json", "TEXT"),
+    # A clipinn.textstyle spec as JSON: preset plus per-layer colours, box, fonts, case
+    # and subtitle timing. NULL renders the Classic look, identical to before looks.
+    ("text_style", "TEXT"),
 ]
 
 
@@ -169,7 +172,7 @@ def probe(path):
 
 OPTION_COLUMNS = ("captions_pos", "subtitles_pos", "sub_style", "font", "max_clips",
                   "min_score", "clip_min_s", "clip_max_s", "split_image", "source_file",
-                  "ranges_json")
+                  "ranges_json", "text_style")
 
 
 # --- accounts -------------------------------------------------------------

@@ -5,7 +5,7 @@ acquisition; raw pulls the whole source first.
 ponytail: a dict, not a plugin system. Two engines is exactly when the shape becomes
 visible and not one line before.
 """
-import json, os, sys
+import importlib, json, os, sys
 from pathlib import Path
 
 from core import acquire, clip, probe
@@ -150,9 +150,12 @@ _PRISTINE = {}
 # OUT_WIDTH/HEIGHT are in here because the "original" style rewrites them to the
 # source size; without restoring them the next job would render at the last clip's
 # dimensions instead of 1080x1920.
+# SUB_FONT and ACTIVE_FONT_FILE were missing from this list, so a job that picked no
+# font rendered in whatever font the previous person's job had chosen. TEXT_STYLE
+# joins them for the same reason.
 _TUNABLE = ("CAPTION_POSITION", "SUBTITLE_POSITION", "SUB_STYLE", "MAX_CLIPS",
             "MIN_SCORE", "MIN_CLIP_SECONDS", "MAX_CLIP_SECONDS",
-            "OUT_WIDTH", "OUT_HEIGHT")
+            "OUT_WIDTH", "OUT_HEIGHT", "SUB_FONT", "ACTIVE_FONT_FILE", "TEXT_STYLE")
 
 
 # Where text can sit WITHOUT covering the picture, read off each layout's geometry:
@@ -189,7 +192,7 @@ def apply_options(job, config, fonts):
     the pristine snapshot first rather than left as the previous job left it.
     """
     if not _PRISTINE:
-        _PRISTINE.update({k: getattr(config, k) for k in _TUNABLE})
+        _PRISTINE.update({k: getattr(config, k, None) for k in _TUNABLE})
     for k, v in _PRISTINE.items():
         setattr(config, k, v)
 
@@ -209,10 +212,15 @@ def apply_options(job, config, fonts):
         raise ValueError(f"captions and subtitles cannot both sit at the {caps}")
     config.CAPTION_POSITION, config.SUBTITLE_POSITION = caps, subs
 
-    if job["sub_style"] in ("word", "phrase"):
+    if job["sub_style"] in ("word", "phrase", "karaoke"):
         config.SUB_STYLE = job["sub_style"]
     if job["font"]:
         fonts.apply_font(job["font"])
+    raw_style = _opt(job, "text_style")
+    if raw_style:
+        # resolved in full here, so the engine's font installer can see which font
+        # files each layer needs before the render graph is built
+        config.TEXT_STYLE = _clipinn("textstyle").resolve(json.loads(raw_style))
     if job["max_clips"]:
         config.MAX_CLIPS = int(job["max_clips"])
     if job["min_score"] is not None:
@@ -222,6 +230,28 @@ def apply_options(job, config, fonts):
     if job["clip_max_s"]:
         config.MAX_CLIP_SECONDS = int(job["clip_max_s"])
     config.validate()          # the engine's own checks, before any work is done
+
+
+def _opt(job, key):
+    """A job column that may be absent: old rows predate it, and tests pass plain dicts."""
+    return job[key] if key in job.keys() else None
+
+
+def _clipinn(module):
+    if str(CLIPINN_ROOT) not in sys.path:
+        sys.path.insert(0, str(CLIPINN_ROOT))
+    return importlib.import_module(f"clipinn.{module}")
+
+
+def available_looks():
+    """[(key, label, preset)] from clipinn - the engine holds the one definition of
+    each look, so the picker cannot drift from what actually renders."""
+    return [(k, p["label"], p) for k, p in _clipinn("textstyle").PRESETS.items()]
+
+
+def clean_text_style(spec):
+    """Validate a look from a form against the engine's schema and installed fonts."""
+    return _clipinn("textstyle").clean(spec, available_fonts())
 
 
 def available_fonts():

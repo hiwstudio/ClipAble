@@ -411,6 +411,71 @@ def test_quota_reset_forgives_without_rewriting_history():
     assert core.reset_quota("nobody-here") is False
 
 
+def _style_cfg():
+    import types
+    return types.SimpleNamespace(
+        CAPTION_POSITION=None, SUBTITLE_POSITION=None, SUB_STYLE="word", MAX_CLIPS=10,
+        MIN_SCORE=6.5, MIN_CLIP_SECONDS=30, MAX_CLIP_SECONDS=180, OUT_WIDTH=1080,
+        OUT_HEIGHT=1920, SUB_FONT="Arial", ACTIVE_FONT_FILE=None, TEXT_STYLE=None,
+        validate=lambda: None)
+
+
+def test_font_and_look_do_not_leak_between_jobs():
+    """Job A's font and look must never become job B's default."""
+    import types
+    import engines
+    cfg = _style_cfg()
+    fonts = types.SimpleNamespace(apply_font=lambda name: setattr(cfg, "SUB_FONT", name))
+    engines._PRISTINE.clear()
+    base = {k: None for k in ("captions_pos", "subtitles_pos", "sub_style", "font",
+                              "max_clips", "min_score", "clip_min_s", "clip_max_s")}
+    engines.apply_options({**base, "style": "blur", "font": "Impact",
+                           "text_style": json.dumps({"preset": "karaoke"})}, cfg, fonts)
+    assert cfg.SUB_FONT == "Impact" and cfg.TEXT_STYLE["preset"] == "karaoke"
+    assert cfg.TEXT_STYLE["subtitles"]["timing"] == "karaoke", "look was not resolved"
+    engines.apply_options({**base, "style": "blur"}, cfg, fonts)
+    assert cfg.SUB_FONT == "Arial", "the previous job's font leaked into this one"
+    assert cfg.TEXT_STYLE is None, "the previous job's look leaked into this one"
+
+
+def test_text_look_is_validated_before_it_is_stored():
+    import engines
+    ok = engines.clean_text_style({"preset": "boxed", "subtitles": {
+        "color": "#ffd400", "bg": None, "timing": "karaoke", "font": "arial"}})
+    assert ok["subtitles"]["color"] == "#FFD400" and ok["subtitles"]["font"] == "Arial"
+    for bad in ({"preset": "neon"}, {"caption": {"color": "yellow"}},
+                {"subtitles": {"font": "Comic Sans"}}, {"subtitles": {"size": 200}},
+                {"caption": {"timing": "word"}}, {"extra": 1},
+                {"subtitles": {"outline": True}}, {"caption": {"bg_opacity": 3}}, []):
+        try:
+            engines.clean_text_style(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted a bad look: {bad}")
+
+
+def test_look_picker_offers_every_look_and_preselects_one():
+    import app, engines
+    keys = [k for k, _, _ in engines.available_looks()]
+    assert len(keys) == 6, keys
+    html = app.look_controls({"preset": "minimal"})
+    for k in keys:
+        assert f'value="{k}"' in html, f"look {k} missing from the picker"
+    assert html.count(" checked") == 1 and 'value="minimal" checked' in html
+    assert "name=text_style" in html
+    assert "</script><script" not in app._json_script("x", {"a": "</script><script>"})
+
+
+def test_restyle_starts_from_the_clips_own_look():
+    import app
+    legacy = {"text_style": None, "font": "Impact", "sub_style": "phrase"}
+    init = app._initial_look(legacy)
+    assert init["preset"] == "classic"
+    assert init["subtitles"] == {"font": "Impact", "timing": "phrase"}
+    styled = {"text_style": json.dumps({"preset": "boxed"}), "font": None, "sub_style": None}
+    assert app._initial_look(styled)["preset"] == "boxed"
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
@@ -423,4 +488,8 @@ if __name__ == "__main__":
     test_session_cookies_roundtrip_and_reject_tampering()
     test_daily_limit_counts_clips_not_jobs()
     test_quota_reset_forgives_without_rewriting_history()
+    test_font_and_look_do_not_leak_between_jobs()
+    test_text_look_is_validated_before_it_is_stored()
+    test_look_picker_offers_every_look_and_preselects_one()
+    test_restyle_starts_from_the_clips_own_look()
     print("OK")

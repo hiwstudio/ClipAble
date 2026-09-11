@@ -21,7 +21,8 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 import sessions
 from core import (MEDIA, clips_today, db, create_job, get_daily_limit, get_job,
                   list_users, poster, verify_user)
-from engines import SMART_ZONES, available_fonts, available_styles
+from engines import (SMART_ZONES, available_fonts, available_looks, available_styles,
+                     clean_text_style)
 
 app = FastAPI(title="ClipAble")
 
@@ -229,6 +230,30 @@ details#adv summary::marker{color:var(--ink-3)}
 .styleset .nm{font-size:11px;font-weight:700;color:var(--ink-2);line-height:1.2}
 .styleset input:checked+label .nm{color:var(--accent-ink)}
 .styleset svg{display:block}
+.looks{display:flex;flex-direction:column;gap:10px}
+.lookset{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.lookset input{position:absolute;opacity:0;pointer-events:none}
+.lookset label{display:flex;flex-direction:column;align-items:center;gap:6px;
+  padding:8px 6px 10px;background:var(--bg);border:1px solid var(--line);border-radius:12px;
+  cursor:pointer;text-align:center}
+.lookset input:checked+label{border-color:var(--accent);background:var(--accent-bg)}
+.lookset input:focus-visible+label{outline:2px solid var(--accent);outline-offset:2px}
+.lookset .nm{font-size:11px;font-weight:700;color:var(--ink-2);line-height:1.2}
+.lookset input:checked+label .nm{color:var(--accent-ink)}
+.swatch{display:flex;align-items:center;justify-content:center;width:100%;height:44px;
+  border-radius:8px;background:#2a2320;font-size:21px;line-height:1;paint-order:stroke fill}
+.swatch span{padding:1px 5px}
+details.custom summary{font-size:13px;font-weight:700;color:var(--accent-ink);cursor:pointer;
+  min-height:44px;display:flex;align-items:center;gap:6px}
+.layer{margin:0 0 10px;padding:12px;border:1px solid var(--line);border-radius:12px;
+  display:flex;flex-direction:column;gap:10px;min-width:0}
+.layer legend{padding:0 6px;font-size:12px;font-weight:800;color:var(--ink)}
+.row input[type=color]{padding:3px 4px;cursor:pointer}
+.row input[type=range]{padding:0;accent-color:var(--accent)}
+.checks{display:flex;flex-wrap:wrap;gap:2px 16px}
+.checks label{display:flex;align-items:center;gap:7px;min-height:40px;font-size:13px;
+  font-weight:600;color:var(--ink-2)}
+.layer label.off{opacity:.45}
 
 .job{margin-bottom:28px}
 .working{padding:16px;background:var(--accent-bg);border-radius:var(--r-card);
@@ -282,7 +307,7 @@ details#adv summary::marker{color:var(--ink-3)}
 summary{display:flex;align-items:center;gap:6px;list-style:none;cursor:pointer}
 summary::-webkit-details-marker{display:none}
 .chev{transition:transform .15s ease;flex-shrink:0}
-details[open] summary .chev{transform:rotate(180deg)}
+details[open]>summary .chev{transform:rotate(180deg)}
 .rangerow{display:flex;align-items:center;gap:10px;margin-top:8px}
 .rangerow .n{font-size:12.5px;color:var(--ink-3);width:44px;flex-shrink:0}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}*{transition:none!important}}
@@ -333,12 +358,7 @@ details[open] summary .chev{transform:rotate(180deg)}
         <label>Subtitles<select name=subtitles_pos>{{SUBS}}</select></label>
         <label>Captions<select name=captions_pos>{{CAPS}}</select></label>
       </div>
-      <div class=row>
-        <label>Subtitle timing<select name=sub_style>
-          <option value=word>Word by word</option>
-          <option value=phrase>Phrase</option></select></label>
-        <label>Font<select name=font>{{FONTS}}</select></label>
-      </div>
+      {{LOOKS}}
       <div id=ai-opts>
         <div class=row>
           <label>Max clips<input type=number name=max_clips min=1 max=20 value=10 class=mono></label>
@@ -502,9 +522,228 @@ def zone_select(selected):
                    for v, n in ZONE_OPTS)
 
 
-def font_select(selected="Arial"):
-    return "".join(f'<option value="{esc(f)}"{" selected" if f == selected else ""}>'
-                   f'{esc(f)}</option>' for f in available_fonts())
+CSS_FONTS = {"Arial": "Arial, Arimo, sans-serif", "Impact": "Impact, 'Arial Narrow', sans-serif",
+             "Verdana": "Verdana, sans-serif", "Georgia": "Georgia, serif"}
+
+
+def _look_css(layer):
+    """An approximate CSS rendering of a look's subtitle layer, for its picker tile."""
+    boxed = bool(layer["bg"])
+    stroke = (f"{max(1, round(layer['outline'] / 4))}px #000"
+              if layer["outline"] and not boxed else "0 transparent")
+    if boxed:
+        r, g, b = (int(layer["bg"][i:i + 2], 16) for i in (1, 3, 5))
+        background = f"rgba({r},{g},{b},{layer['bg_opacity']})"
+    else:
+        background = "transparent"
+    family = CSS_FONTS.get(layer["font"] or "Arial", "sans-serif")
+    weight = 700 if layer["bold"] else 400
+    case = "uppercase" if layer["upper"] else "none"
+    return (f"font-family:{family};font-weight:{weight};color:{layer['color']};"
+            f"-webkit-text-stroke:{stroke};background:{background};text-transform:{case}")
+
+
+def _look_tile(key, label, preset, checked):
+    sub = preset["subtitles"]
+    text = (f'A<span style="color:{sub["highlight"]}">a</span>'
+            if sub["timing"] == "karaoke" else "Aa")
+    mark = " checked" if checked else ""
+    return (f'<input type=radio name=look id="lk-{key}" value="{key}"{mark}>'
+            f'<label for="lk-{key}"><span class=swatch><span style="{_look_css(sub)}">{text}'
+            f'</span></span><span class=nm>{esc(label)}</span></label>')
+
+
+def _json_script(cls, data):
+    # "<" escaped so a value can never close the script element early
+    payload = json.dumps(data).replace("<", "\\u003c")
+    return f"<script type=application/json class={cls}>{payload}</script>"
+
+
+def look_controls(initial=None):
+    """Text look picker plus a Customize panel, shared by new jobs and restyle.
+
+    Everything travels as ONE text_style field built at submit, so the server checks a
+    single object against the engine's own schema instead of a dozen loose inputs.
+    """
+    initial = initial or {"preset": "classic"}
+    looks = available_looks()
+    keys = {k for k, _, _ in looks}
+    chosen = initial.get("preset") if initial.get("preset") in keys else "classic"
+    fonts = "".join(f'<option value="{esc(f)}">{esc(f)}</option>' for f in available_fonts())
+
+    def layer(key, legend, cell="<span></span>", after=""):
+        return (
+            f'<fieldset class=layer data-layer={key}><legend>{legend}</legend>'
+            f'<div class=row><label>Font<select data-k=font>{fonts}</select></label>'
+            '<label>Size<select data-k=scale><option value=s>Small</option>'
+            '<option value=m>Medium</option><option value=l>Large</option></select></label></div>'
+            '<div class=row><label>Text colour<input type=color data-k=color></label>'
+            '<label>Box colour<input type=color data-k=bg></label></div>'
+            '<div class=row><label>Box opacity'
+            '<input type=range data-k=bg_opacity min=0 max=100 step=5></label>'
+            f'{cell}</div>{after}'
+            '<div class=checks>'
+            '<label><input type=checkbox data-k=box> Box</label>'
+            '<label><input type=checkbox data-k=outline> Outline</label>'
+            '<label><input type=checkbox data-k=shadow> Shadow</label>'
+            '<label><input type=checkbox data-k=upper> UPPERCASE</label>'
+            '</div></fieldset>')
+
+    timing = ('<label>Timing<select data-k=timing><option value=word>Word by word</option>'
+              '<option value=phrase>Phrase</option><option value=karaoke>Karaoke</option>'
+              '</select></label>')
+    highlight = ('<div class=row><label>Karaoke highlight'
+                 '<input type=color data-k=highlight></label><span></span></div>')
+    tiles = "".join(_look_tile(k, label, p, k == chosen) for k, label, p in looks)
+    presets = {k: {"caption": p["caption"], "subtitles": p["subtitles"]} for k, _, p in looks}
+    return (
+        '<div class=looks data-looks>'
+        '<span class=lbl>Text look</span>'
+        f'<div class=lookset>{tiles}</div>'
+        '<details class=custom><summary>Customize'
+        '<svg class=chev width=14 height=14 viewBox="0 0 24 24" fill=none stroke="currentColor" '
+        'stroke-width=2.4 stroke-linecap=round stroke-linejoin=round>'
+        '<path d="M6 9l6 6 6-6"/></svg></summary>'
+        + layer("caption", "Caption")
+        + layer("subtitles", "Subtitles", timing, highlight)
+        + '</details>'
+        '<p class="note warn contrast" hidden></p>'
+        '<input type=hidden name=text_style>'
+        + _json_script("look-presets", presets)
+        + _json_script("look-initial", {**initial, "preset": chosen})
+        + f"<script>{LOOK_JS}</script></div>")
+
+
+def _text_style(raw, back="/"):
+    """(json, None) for a valid look, (None, None) when none was sent, or (None, page)."""
+    if not raw:
+        return None, None
+    try:
+        return json.dumps(clean_text_style(json.loads(raw))), None
+    except (ValueError, TypeError) as e:
+        return None, HTMLResponse(
+            f'<p style="font:16px system-ui;padding:24px">That text look couldn&rsquo;t be '
+            f'used: {esc(str(e))}.<br><br><a href="{back}">Go back</a></p>', status_code=400)
+
+
+def _initial_look(j):
+    """The look a clip was rendered with, so restyle starts there instead of at Classic.
+    Jobs made before looks existed get Classic with their old font and timing."""
+    if j["text_style"]:
+        try:
+            return json.loads(j["text_style"])
+        except ValueError:
+            pass
+    legacy = {"font": j["font"]} if j["font"] else {}
+    return {"preset": "classic", "caption": dict(legacy),
+            "subtitles": {**legacy, "timing": j["sub_style"] or "word"}}
+
+
+LOOK_JS = r"""(() => {
+  const root = document.currentScript.closest('[data-looks]');
+  const PRESETS = JSON.parse(root.querySelector('.look-presets').textContent);
+  const initial = JSON.parse(root.querySelector('.look-initial').textContent);
+  const form = root.closest('form');
+  const hidden = root.querySelector('input[name=text_style]');
+  const warn = root.querySelector('.contrast');
+  const L = {};
+  root.querySelectorAll('.layer').forEach(fs => { L[fs.dataset.layer] = fs; });
+  const f = (layer, k) => L[layer].querySelector(`[data-k="${k}"]`);
+  let preset = PRESETS[initial.preset] ? initial.preset : 'classic';
+
+  function lum(hex) {
+    const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }
+  function contrast(a, b) {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  function fill(spec) {
+    const p = PRESETS[spec.preset] || PRESETS.classic;
+    for (const name of Object.keys(L)) {
+      const v = {...p[name], ...(spec[name] || {})};
+      const font = f(name, 'font');
+      font.value = v.font || 'Arial';
+      if (font.selectedIndex < 0) font.selectedIndex = 0;
+      f(name, 'scale').value = v.scale || 'm';
+      f(name, 'color').value = v.color.toLowerCase();
+      f(name, 'bg').value = (v.bg || '#000000').toLowerCase();
+      f(name, 'bg_opacity').value = Math.round((v.bg_opacity ?? 1) * 100);
+      f(name, 'box').checked = !!v.bg;
+      // remember the look's own widths, so switching them back on restores them
+      f(name, 'outline').dataset.w = v.outline || p[name].outline || 6;
+      f(name, 'outline').checked = v.outline > 0;
+      f(name, 'shadow').dataset.w = v.shadow || p[name].shadow || 2;
+      f(name, 'shadow').checked = v.shadow > 0;
+      f(name, 'upper').checked = !!v.upper;
+      if (name === 'subtitles') {
+        f(name, 'timing').value = v.timing || 'word';
+        f(name, 'highlight').value = (v.highlight || '#3DDC84').toLowerCase();
+      }
+    }
+    sync();
+  }
+
+  function collect() {
+    const spec = {preset};
+    for (const name of Object.keys(L)) {
+      const box = f(name, 'box').checked;
+      const out = {
+        font: f(name, 'font').value,
+        scale: f(name, 'scale').value,
+        color: f(name, 'color').value.toUpperCase(),
+        bg: box ? f(name, 'bg').value.toUpperCase() : null,
+        bg_opacity: +f(name, 'bg_opacity').value / 100,
+        outline: f(name, 'outline').checked ? +f(name, 'outline').dataset.w : 0,
+        shadow: f(name, 'shadow').checked ? +f(name, 'shadow').dataset.w : 0,
+        upper: f(name, 'upper').checked,
+      };
+      if (name === 'subtitles') {
+        out.timing = f(name, 'timing').value;
+        out.highlight = f(name, 'highlight').value.toUpperCase();
+      }
+      spec[name] = out;
+    }
+    return spec;
+  }
+
+  function dim(el, off) { el.disabled = off; el.closest('label').classList.toggle('off', off); }
+
+  function sync() {
+    const problems = [];
+    for (const name of Object.keys(L)) {
+      const who = name === 'caption' ? 'Caption' : 'Subtitles';
+      const box = f(name, 'box').checked;
+      dim(f(name, 'bg'), !box);
+      dim(f(name, 'bg_opacity'), !box);
+      dim(f(name, 'outline'), box);          // a box replaces the outline
+      if (name === 'subtitles') dim(f(name, 'highlight'), f(name, 'timing').value !== 'karaoke');
+      if (box) {
+        if (+f(name, 'bg_opacity').value >= 50 &&
+            contrast(f(name, 'color').value, f(name, 'bg').value) < 3)
+          problems.push(`${who}: the text and its box are too close in colour to read.`);
+      } else if (!f(name, 'outline').checked) {
+        problems.push(`${who}: no outline or box, so it will be hard to read on bright video.`);
+      }
+    }
+    warn.textContent = problems.join(' ');
+    warn.hidden = !problems.length;
+  }
+
+  root.querySelectorAll('input[name=look]').forEach(r => r.addEventListener('change', () => {
+    preset = r.value;
+    fill({preset});
+  }));
+  root.querySelectorAll('.layer [data-k]').forEach(el => {
+    el.addEventListener('input', sync);
+    el.addEventListener('change', sync);
+  });
+  form.addEventListener('submit', () => { hidden.value = JSON.stringify(collect()); });
+  fill(initial);
+})();"""
 
 
 STYLE_ICONS = {
@@ -679,7 +918,7 @@ def index(request: Request):
                 .replace("{{STYLES}}", style_picker())
                 .replace("{{SUBS}}", zone_select(""))
                 .replace("{{CAPS}}", zone_select(""))
-                .replace("{{FONTS}}", font_select())
+                .replace("{{LOOKS}}", look_controls())
                 .replace("{{ACCOUNT}}", account)
                 .replace("{{SMART}}", json.dumps(SMART_ZONES)))
 
@@ -731,6 +970,10 @@ async def submit(request: Request):
             return JSONResponse({"error": "one of the time ranges isn't a number"},
                                 status_code=400)
 
+    text_style, bad_look = _text_style(f.get("text_style"))
+    if bad_look:
+        return bad_look
+
     owner = request.state.user
     engine = f.get("engine") or "raw"
     max_clips = num("max_clips", int)
@@ -764,8 +1007,7 @@ async def submit(request: Request):
                       else (f.get("style") or "blur")),
                captions_pos=f.get("captions_pos"),
                subtitles_pos=f.get("subtitles_pos"),
-               sub_style=f.get("sub_style"),
-               font=f.get("font"),
+               text_style=text_style,
                max_clips=max_clips,
                min_score=num("min_score", float),
                clip_min_s=num("clip_min_s", int),
@@ -849,10 +1091,7 @@ RESTYLE_PAGE = """<!doctype html><meta charset=utf-8><title>Restyle &middot; Cli
     <label>Subtitles<select name=subtitles_pos>{{SUBS}}</select></label>
     <label>Captions<select name=captions_pos>{{CAPS}}</select></label>
   </div>
-  <div class=row>
-    <label>Subtitle timing<select name=sub_style>{{SUBSTYLE}}</select></label>
-    <label>Font<select name=font>{{FONTS}}</select></label>
-  </div>
+  {{LOOKS}}
   <button>Re-render this clip</button>
   <p class=hint style="margin:0">The video is already downloaded, so this is quick.</p>
 </form>
@@ -906,7 +1145,6 @@ def restyle_form(job_id: int, idx: int, request: Request):
     if idx >= len(clips):
         return HTMLResponse("no such clip", status_code=404)
     current = j["style"] or "blur"
-    sub_style = j["sub_style"] or "word"
     return (RESTYLE_PAGE
             .replace("{{CSS}}", _css())
             .replace("{{STYLES}}", style_picker(current if current != "original" else "blur"))
@@ -914,10 +1152,7 @@ def restyle_form(job_id: int, idx: int, request: Request):
             .replace("{{OCHK}}", " checked" if current == "original" else "")
             .replace("{{SUBS}}", zone_select(j["subtitles_pos"] or ""))
             .replace("{{CAPS}}", zone_select(j["captions_pos"] or ""))
-            .replace("{{SUBSTYLE}}", "".join(
-                f'<option value="{v}"{" selected" if v == sub_style else ""}>{n}</option>'
-                for v, n in (("word", "Word by word"), ("phrase", "Phrase"))))
-            .replace("{{FONTS}}", font_select(j["font"] or "Arial"))
+            .replace("{{LOOKS}}", look_controls(_initial_look(j)))
             .replace("{{TITLE}}", esc(clips[idx].get("title") or ""))
             .replace("{{SMART}}", json.dumps(SMART_ZONES))
             .replace("{{JOB}}", str(job_id)).replace("{{IDX}}", str(idx)))
@@ -929,6 +1164,9 @@ async def restyle_submit(job_id: int, idx: int, request: Request):
     j = owned_job(job_id, request.state.user)
     if not j:
         return JSONResponse({"error": "no such job"}, status_code=404)
+    text_style, bad_look = _text_style(f.get("text_style"), f"/restyle/{job_id}/{idx}")
+    if bad_look:
+        return bad_look
     create_job(j["url"], engine="restyle", owner=request.state.user,
                style=("original" if f.get("format") == "original"
                       else (f.get("style") or "blur")),
@@ -936,7 +1174,7 @@ async def restyle_submit(job_id: int, idx: int, request: Request):
                notify_details=bool(j["notify_details"]),
                captions_pos=f.get("captions_pos"),
                subtitles_pos=f.get("subtitles_pos"),
-               sub_style=f.get("sub_style"), font=f.get("font"))
+               text_style=text_style)
     return RedirectResponse("/", status_code=303)
 
 
