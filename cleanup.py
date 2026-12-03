@@ -10,12 +10,15 @@ footage; a cleanup tool that wanders outside its own output is a data-loss bug.
 
 Dry run by default. Nothing is deleted without --apply.
 """
-import argparse, sys, time
+import argparse, os, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-CLIPINN_PROJECTS = Path(
-    r"C:\Users\ALLTRON\content\creathor\clipinn\projects")
+# same lookup as engines.CLIPINN_ROOT, inlined so cleanup stays import-light
+CLIPINN_PROJECTS = Path(os.environ.get("CLIPINN_ROOT") or next(
+    (p for p in [Path.home() / "content" / "creathor" / "clipinn",
+                 Path.home() / "content" / "CutLab" / "engines" / "clipinn"]
+     if p.exists()), Path.home() / "content" / "CutLab" / "engines" / "clipinn")) / "projects"
 
 KEEP_DIRS = {"clips", "segments"}          # deliverables, and restyle's inputs
 KEEP_NAMES = {"clips.json", "moments.json", "timing_map.json", "info.json",

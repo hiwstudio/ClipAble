@@ -8,6 +8,8 @@
   py accounts.py rename <old> <new>    # keeps the password and the job history
   py accounts.py limit <name> <n|none> # clips allowed per day; none = unlimited
   py accounts.py reset-quota <name>    # forgive today's usage, full allowance again
+  py accounts.py telegram <name> --token T --chat C --clips
+                                       # their own bot, their own chat, send the files
 
 Each account only ever sees the jobs it submitted.
 """
@@ -33,6 +35,11 @@ def main():
     r = sub.add_parser("rename"); r.add_argument("old"); r.add_argument("new")
     lim = sub.add_parser("limit"); lim.add_argument("name"); lim.add_argument("value")
     rq = sub.add_parser("reset-quota"); rq.add_argument("name")
+    tg = sub.add_parser("telegram"); tg.add_argument("name")
+    tg.add_argument("--token"); tg.add_argument("--chat")
+    tg.add_argument("--clips", dest="clips", action="store_true")
+    tg.add_argument("--no-clips", dest="clips", action="store_false")
+    tg.set_defaults(clips=None)
     args = ap.parse_args()
 
     if args.cmd == "list":
@@ -101,6 +108,28 @@ def main():
         if not core.set_daily_limit(name, value):
             sys.exit(f"no such account: {name}")
         print(f"{name}: {value if value is not None else 'unlimited'} clip(s)/day")
+        return
+
+    if args.cmd == "telegram":
+        name = args.name.strip().lower()
+        if not core.db().execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+            sys.exit(f"no such account: {name}")
+        sets, vals = [], []
+        if args.token:
+            sets.append("telegram_token=?"); vals.append(args.token.strip())
+        if args.chat:
+            sets.append("telegram_chat_id=?"); vals.append(args.chat.strip())
+        if args.clips is not None:
+            sets.append("telegram_send_clips=?"); vals.append(1 if args.clips else 0)
+        if sets:                                  # no flags = show what is configured
+            core.db().execute(f"UPDATE users SET {', '.join(sets)} WHERE name=?",
+                              (*vals, name))
+        r = core.db().execute("SELECT telegram_token, telegram_chat_id, telegram_send_clips "
+                              "FROM users WHERE name=?", (name,)).fetchone()
+        tok = r["telegram_token"] or ""
+        print(f"{name}: bot {'set (' + tok[:10] + '...)' if tok else 'not set'} · "
+              f"chat {r['telegram_chat_id'] or 'not set'} · "
+              f"send clips {'yes' if r['telegram_send_clips'] else 'no'}")
         return
 
     if args.cmd == "claim":

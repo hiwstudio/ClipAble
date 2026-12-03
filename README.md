@@ -26,7 +26,8 @@ the media is its own business.
 
 | engine | what it does | acquisition |
 |---|---|---|
-| `raw` | plain time-range cut | ClipAble downloads the full source |
+| `raw` | plain time-range cut | YouTube fetches the requested section; TikTok downloads once and cuts locally |
+| `full` | edits and returns the complete source as one clip | ClipAble downloads the full source |
 | `clipinn` | rubric-scored 9:16 clips, burned-in subtitles, hooks, titles | the engine downloads only the segments it picked |
 
 clipinn lives at `C:\Users\ALLTRON\content\creathor\clipinn` (override with `CLIPINN_ROOT`).
@@ -39,9 +40,10 @@ shows, not a failure.
 |---|---|
 | `core.py` | job store (SQLite), `acquire()`, `clip()`, pinned ffmpeg |
 | `worker.py` | claims one job, runs it, records every stage, requeues orphans on restart |
+| `downloader.py` | runs yt-dlp in the worker's Python, snapshots live Firefox cookies including WAL, and stops stalled downloader trees |
 | `app.py` | one page + JSON API + `/healthz` |
 | `acqtest.py` | acquisition reliability harness |
-| `engines.py` | the engine registry: raw and clipinn |
+| `engines.py` | the engine registry: manual ranges, full video, best moments, and restyle |
 | `test_core.py` | offline check for clip accuracy and the queue |
 
 ## Deliberate omissions
@@ -74,9 +76,34 @@ restyle and /healthz are all filtered by owner, and another account's job id ret
 
 Log in with the account NAME as username. An empty username no longer works.
 
+Download failures have their own retry count: a normal pause/resume for scoring does
+not use a retry. The first failure waits 60 seconds before retrying, while other jobs
+can run. Successful jobs clear their previous error. A download timeout stops both
+yt-dlp and its FFmpeg child; partial files are never accepted as complete sources.
+If only some selected moments download, the available clips remain visible while
+the missing moments retry. A remaining failure is shown beside the available clips.
+
 Passwords are pbkdf2-sha256, 240k rounds, per-user salt. Verification runs the
 derivation even for accounts that do not exist, so a wrong name and a wrong password
 take the same time and the reply cannot be used to enumerate accounts.
+
+## Telegram
+
+A notification goes to the account that owns the job, from that account's own bot:
+
+    py accounts.py telegram kong --token <bot_token> --chat <chat_id> --clips
+
+`--clips` also uploads every rendered file with a caption — clip n of total, its
+score, and the on-screen hook. Without it the account gets the text summary only.
+Run it with no flags to print what is currently configured.
+
+The person has to press **Start** on the bot first. Telegram does not let a bot open
+a conversation, so until they do the API answers `chat not found` and nothing is
+delivered. The project `.env` bot remains the fallback for any account with nothing
+configured, so this changes nothing for accounts that never opt in.
+
+The Bot API refuses `sendVideo` above 50MB. A clip that large is skipped and the
+summary message still tells the account the job finished, so the work is never silent.
 
 ## Starting automatically
 
@@ -96,15 +123,11 @@ Permanent URL: **https://clipable.tail72cd86.ts.net** (Tailscale Funnel, free, s
 reboots). The funnel is already configured and restarts with Tailscale; only these two
 need starting:
 
-    $env:CLIPABLE_PASSWORD = Get-Content .clipable_password
-    py -m uvicorn app:app --port 8000     # 1. web  (funnel proxies to this port)
-    py worker.py                          # 2. jobs
+    .\serve.ps1                  # web + worker, hidden windows
+    .\serve.ps1 -Restart         # load code changes when no job is running
 
-Log in with an EMPTY username and the password in `.clipable_password` (gitignored).
-
-The password is MANDATORY — with none set the app returns 503 and serves nothing. There
-is deliberately no "localhost is trusted" exemption: the funnel proxies from 127.0.0.1,
-so trusting localhost would wave the whole internet through.
+Use an account created through `accounts.py`. Authentication is required on the
+Funnel and localhost; the old `.clipable_password` setting is unused.
 
 Funnel controls:
 
@@ -122,3 +145,16 @@ acquisition happens from the IP that is not blocked. No proxies, no server bill.
 
 Ceiling, stated honestly: it scales to one machine's bandwidth and stays up only while
 that machine is on. That is a launch, not a business. Revisit when paying users exist.
+
+## Install on another computer
+
+```powershell
+git clone https://github.com/hiwstudio/ClipAble.git "$HOME\ClipAble"
+```
+
+Clone into that folder: other systems and the docs refer to it there. Docs were written on a
+machine whose home is `C:\Users\ALLTRON`; read that as your own home folder. Secrets, tokens
+and local data are not in this repo. To install every system at once, see
+[alltron-systems](https://github.com/hiwstudio/alltron-systems).
+
+ClipAble needs Clipinn. It uses `%USERPROFILE%\content\creathor\clipinn` if present, else the copy inside a CutLab clone (`%USERPROFILE%\content\CutLab\engines\clipinn`), or set `CLIPINN_ROOT`.

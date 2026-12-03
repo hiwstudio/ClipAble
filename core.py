@@ -1,6 +1,7 @@
 """ClipAble slice: acquisition + clip + job store. Shared by app.py, worker.py, acqtest.py."""
-import glob, hashlib, json, os, secrets, shutil, sqlite3, subprocess, time
+import hashlib, json, os, secrets, shutil, sqlite3, subprocess, time
 from pathlib import Path
+import downloader
 
 ROOT = Path(__file__).parent
 MEDIA = ROOT / "media"
@@ -48,6 +49,13 @@ USER_MIGRATIONS = [
     # job history - backdating created_at would corrupt the record of what actually
     # ran and when, to fix something that is really a policy decision.
     ("quota_reset_at", "REAL"),
+    # Per-account Telegram delivery: their own bot, their own chat. The .env bot
+    # stays the fallback, so an account with nothing set here keeps behaving
+    # exactly as it did before this existed.
+    ("telegram_token", "TEXT"),
+    # Uploading the rendered files is an explicit opt-in, not a default: a finished
+    # job can be 70MB+, and most accounts never asked for the files.
+    ("telegram_send_clips", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 MIGRATIONS = [
@@ -83,6 +91,13 @@ MIGRATIONS = [
     # A clipinn.textstyle spec as JSON: preset plus per-layer colours, box, fonts, case
     # and subtitle timing. NULL renders the Classic look, identical to before looks.
     ("text_style", "TEXT"),
+    # youtube | tiktok. The button in the UI, not autodetection: a YouTube job
+    # must never grow TikTok impersonate flags.
+    ("source", "TEXT NOT NULL DEFAULT 'youtube'"),
+    # Claims include normal scoring/visual resumes; only actual exceptions spend
+    # the retry budget. A delayed retry must not block other queued work.
+    ("failure_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("retry_at", "REAL"),
 ]
 
 
@@ -108,31 +123,42 @@ def run(cmd, timeout):
     p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
-def acquire(url, dest_dir, timeout=1800, cookies=True):
+def acquire(url, dest_dir, timeout=1800, cookies=True, source="youtube"):
     """Download full source. Returns (path, method). Raises RuntimeError with yt-dlp tail.
 
     ponytail: full download then local cut. Range-fetching (--download-sections) stalls
     silently behind YouTube throttling — measured, see KB. Do not "optimize" it back.
+
+    TikTok needs Chrome TLS impersonation and must not use the Firefox YouTube cookie
+    jar. Keep that authentication choice scoped to TikTok URLs only.
     """
     dest_dir = Path(dest_dir); dest_dir.mkdir(parents=True, exist_ok=True)
+    is_tiktok = source == "tiktok" or "tiktok.com" in (url or "").lower()
     base = [
-        "yt-dlp", "--no-playlist", "--no-progress", "--newline",
-        "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+        "--no-playlist", "--no-progress", "--newline",
+        *( ["--impersonate", "chrome"] if is_tiktok else [] ),
+        "--socket-timeout", "30", "--retries", "3", "--fragment-retries", "3",
+        "-f", "bv*[height<=1080]+ba/b[height<=1080]",
         "--merge-output-format", "mp4",
         "--ffmpeg-location", FFMPEG,
         "-o", str(dest_dir / "src.%(ext)s"), url,
     ]
-    attempts = [("direct", base)]
-    if cookies and COOKIES_BROWSER:
-        attempts.append((f"cookies:{COOKIES_BROWSER}", base + ["--cookies-from-browser", COOKIES_BROWSER]))
-    last = ""
-    for method, cmd in attempts:
-        rc, out = run(cmd, timeout)
-        files = sorted(glob.glob(str(dest_dir / "src.*")))
-        if rc == 0 and files:
-            return files[0], method
-        last = out[-1500:]
-    raise RuntimeError(f"acquisition failed: {last}")
+    method = "impersonate:chrome" if is_tiktok else "direct"
+    if not is_tiktok and cookies and COOKIES_BROWSER:
+        method = f"cookies:{COOKIES_BROWSER}"
+        base += ["--cookies-from-browser", COOKIES_BROWSER]
+    result = downloader.run(base, timeout)
+    rc, out = result.returncode, result.stdout + result.stderr
+    if rc == 0:
+        # .part files and unmerged video/audio tracks are not finished sources.
+        for ext in ("mp4", "mkv", "webm", "mov"):
+            path = dest_dir / f"src.{ext}"
+            if path.is_file() and path.stat().st_size >= 1024:
+                height, duration = probe(path)
+                if height > 0 and duration > 0:
+                    return str(path), method
+        raise RuntimeError("acquisition finished without a usable video file")
+    raise RuntimeError(f"acquisition failed: {downloader.error_summary(out)}")
 
 def clip(src, out, start_s=0.0, end_s=None, timeout=900):
     """Cut [start_s, end_s) accurately, normalized to h264/aac mp4.
@@ -266,6 +292,7 @@ def clips_today(owner):
 
 def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
                style="blur", parent_job=None, parent_clip=None, owner=None,
+               source="youtube",
                **options):
     """Extra keyword args are the engine options in OPTION_COLUMNS.
 
@@ -275,10 +302,12 @@ def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
     bad = set(options) - set(OPTION_COLUMNS)
     if bad:
         raise TypeError(f"unknown job option(s): {', '.join(sorted(bad))}")
+    if source not in ("youtube", "tiktok"):
+        raise ValueError(f"unknown source {source!r}")
     cols = ["url", "start_s", "end_s", "engine", "notify_details", "style",
-            "parent_job", "parent_clip", "owner", "created_at"]
+            "parent_job", "parent_clip", "owner", "source", "created_at"]
     vals = [url, start_s, end_s, engine, int(notify_details), style,
-            parent_job, parent_clip, owner, time.time()]
+            parent_job, parent_clip, owner, source, time.time()]
     for k, v in options.items():
         if v is not None:
             cols.append(k)
@@ -290,6 +319,19 @@ def create_job(url, start_s=0.0, end_s=None, engine="raw", notify_details=False,
 
 def get_job(job_id):
     return db().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+
+def requeue_job(job_id):
+    """Put a paused job back on the queue so the worker continues the pipeline.
+
+    Only paused rows move. A running or failed job being forced back to queued
+    is how work gets duplicated or a real failure gets laundered.
+    """
+    cur = db().execute(
+        "UPDATE jobs SET status='queued', stage='queued', error=NULL, retry_at=NULL, finished_at=NULL "
+        "WHERE id=? AND status='paused'",
+        (job_id,))
+    return cur.rowcount == 1
 
 
 def poster(video_path, out_path, at_s=1.0, timeout=60):

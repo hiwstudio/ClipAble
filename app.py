@@ -330,11 +330,19 @@ details[open]>summary .chev{transform:rotate(180deg)}
 
 <form method=post action=/jobs>
   <h1>What are we clipping?</h1>
-  <input type=url name=url placeholder="Paste a video link" required>
+  <span class=lbl>From</span>
+  <div class=seg>
+    <input type=radio name=source id=src-yt value=youtube checked>
+    <label for=src-yt>YouTube</label>
+    <input type=radio name=source id=src-tt value=tiktok>
+    <label for=src-tt>TikTok</label>
+  </div>
+  <input type=url name=url id=clip-url placeholder="Paste a YouTube link" required>
   <div class=opts>
     <select name=engine aria-label="Clip engine">
       <option value=clipinn>Find the best moments</option>
       <option value=raw>Just cut a time range</option>
+      <option value=full>Full video</option>
     </select>
     <label><input type=checkbox name=notify_details value=1> Send captions to Telegram</label>
   </div>
@@ -416,10 +424,29 @@ function renderRanges(){
 rangeCount.addEventListener('input', renderRanges);
 renderRanges();
 
+const clipUrl = document.getElementById('clip-url');
+const minIn = document.querySelector('input[name=clip_min_s]');
+const maxIn = document.querySelector('input[name=clip_max_s]');
+function sourceSync(){
+  const tt = document.getElementById('src-tt').checked;
+  clipUrl.placeholder = tt ? 'Paste a TikTok link' : 'Paste a YouTube link';
+  // TikToks are often under 30s. Only rewrite the YouTube defaults so a
+  // person who already typed a length keeps it.
+  if (tt && minIn && minIn.value === '30' && maxIn && maxIn.value === '180') {
+    minIn.value = '8'; maxIn.value = '90';
+  }
+  if (!tt && minIn && minIn.value === '8' && maxIn && maxIn.value === '90') {
+    minIn.value = '30'; maxIn.value = '180';
+  }
+}
+document.querySelectorAll('input[name=source]').forEach(r => r.addEventListener('change', sourceSync));
+sourceSync();
+
 function sync(){
   const isRange = sel.value === 'raw';
+  const isFull = sel.value === 'full';
   rangeBlock.hidden = !isRange;
-  aiOpts.hidden = isRange;         // AI selection knobs do not apply to a manual cut
+  aiOpts.hidden = isRange || isFull; // AI selection knobs do not apply to manual/full edits
   if (isRange) adv.open = true;    // the fields that matter for this mode live here
 }
 
@@ -817,10 +844,15 @@ def clip_card(job_id, i, c):
 # actually see onto what they could do instead; anything unrecognised still shows the
 # real text, because a vague "something went wrong" is worse than an ugly truth.
 ERROR_HINTS = (
-    ("tiktok", "TikTok links can't be downloaded right now. A YouTube link works."),
+    ("failed to resolve", "The connection to the video site failed. Please retry shortly."),
+    ("getaddrinfo failed", "The connection to the video site failed. Please retry shortly."),
+    ("timed out", "The video download timed out. Please retry shortly."),
+    ("403", "The video site blocked this download. Please retry shortly."),
+    ("blocked the cdn", "The video site blocked this download. Please retry shortly."),
+    ("tiktok", "TikTok blocked this download. Retry it; YouTube still works."),
     ("unexpected response from webpage",
      "That site blocked the download. YouTube links are the reliable path."),
-    ("sign in to confirm", "The video is age-restricted or private, so it can't be fetched."),
+    ("sign in to confirm", "The video site requires a fresh signed-in session to download this video."),
     ("video unavailable", "That video isn't available to download."),
     ("is not a valid url", "That doesn't look like a video link."),
     ("captions and subtitles cannot both",
@@ -829,7 +861,18 @@ ERROR_HINTS = (
      "Nothing in this video scored high enough to clip. Try a longer or more talkative video."),
     ("no candidate windows",
      "This video is too short for the clip lengths you asked for."),
+    ("nothing to render",
+     "The moments it found did not hold up on screen. Try a more talkative video."),
 )
+
+
+def url_ok_for_source(url, source):
+    """The From button is the gate. Autodetect would let a TikTok URL ride
+    the YouTube downloader and break the MixFix cookie contract."""
+    u = (url or "").strip().lower()
+    if source == "tiktok":
+        return "tiktok.com" in u
+    return "youtube.com" in u or "youtu.be" in u
 
 
 def friendly_error(err):
@@ -857,6 +900,8 @@ def job_block(j, ahead=None):
         if j["status"] == "queued" and n:
             # "Waiting its turn" for forty minutes reads as broken. A number does not.
             stage_text = (f'{n} clip{"s" if n > 1 else ""} ahead of yours')
+        if j["status"] == "queued" and "retry_at" in j.keys() and j["retry_at"]:
+            stage_text = "Download interrupted — retrying shortly"
         out.append(
             f'<div class=working><div class=spin></div><div>'
             f'<b>{stage_text}</b>'
@@ -864,7 +909,12 @@ def job_block(j, ahead=None):
     elif j["status"] == "failed":
         out.append(f'<div class="note bad">{friendly_error(j["error"])}</div>')
     elif j["status"] == "paused":
-        out.append('<div class="note warn">Waiting on a scoring decision.</div>')
+        if j["error"]:
+            out.append(f'<div class="note bad">Scoring paused: {esc(j["error"])}</div>')
+        else:
+            out.append('<div class="note warn">Picking the best moments. We&rsquo;ll ping you.</div>')
+    elif j["status"] == "done" and j["error"]:
+        out.append(f'<div class="note warn">{esc(j["error"][:240])}</div>')
 
     if clips:
         out.append('<div class=grid>')
@@ -900,7 +950,8 @@ def render_rows(user):
     # The wait is caused by EVERY queued job, not just this account's, so the count
     # deliberately looks past the owner filter. It reveals a number, never content.
     waiting = [r["id"] for r in
-               c.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY id")]
+               c.execute("SELECT id FROM jobs WHERE status='queued' "
+                         "AND (retry_at IS NULL OR retry_at<=?) ORDER BY id", (time.time(),))]
     busy = c.execute("SELECT COUNT(*) n FROM jobs WHERE status='running'").fetchone()["n"]
     ahead = {jid: waiting.index(jid) + busy for jid in waiting}
     return "".join(job_block(j, ahead) for j in jobs)
@@ -937,6 +988,16 @@ async def submit(request: Request):
     url = (f.get("url") or "").strip()
     if not url:
         return JSONResponse({"error": "url required"}, status_code=400)
+    source = (f.get("source") or "youtube").strip().lower()
+    if source not in ("youtube", "tiktok"):
+        source = "youtube"
+    if not url_ok_for_source(url, source):
+        want = "a TikTok link" if source == "tiktok" else "a YouTube link"
+        return HTMLResponse(
+            f'<p style="font:16px system-ui;padding:24px">That isn&rsquo;t {want}. '
+            f'Switch <b>From</b> to match the site, then paste again.'
+            f'<br><br><a href="/">Go back</a></p>',
+            status_code=400)
     # Two text layers in one zone would overlap illegibly. The engine already
     # refuses, but it refused AFTER downloading the video - kong lost a whole job to
     # a form that let the combination be chosen. Check before anything is queued.
@@ -1002,6 +1063,7 @@ async def submit(request: Request):
     create_job(url, float(start_s or 0), float(end_s) if end_s else None,
                owner=owner,
                engine=engine,
+               source=source,
                notify_details=bool(f.get("notify_details")),
                style=("original" if f.get("format") == "original"
                       else (f.get("style") or "blur")),

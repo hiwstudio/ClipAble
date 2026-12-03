@@ -9,15 +9,17 @@ import importlib, json, os, sys
 from pathlib import Path
 
 from core import acquire, clip, probe
+import downloader
 
-CLIPINN_ROOT = Path(os.environ.get(
-    "CLIPINN_ROOT", r"C:\Users\ALLTRON\content\creathor\clipinn"))
+# ponytail: owner's layout first, then the copy bundled in a CutLab clone; env wins.
+CLIPINN_ROOT = Path(os.environ.get("CLIPINN_ROOT") or next(
+    (p for p in [Path.home() / "content" / "creathor" / "clipinn",
+                 Path.home() / "content" / "CutLab" / "engines" / "clipinn"]
+     if p.exists()), Path.home() / "content" / "CutLab" / "engines" / "clipinn"))
 
 
-# Scoring model. clipinn scores every candidate in its own call - a measured job was
-# 168 candidates, ~160k prompt tokens - so the per-token price matters more than the
-# sticker price suggests. v4-flash works out at roughly $0.02 per job.
-# Set CLIPABLE_LLM_MODEL to minimax/minimax-m3:free to go back to zero cost.
+# Scoring brain is Hermes (operator mode), not OpenRouter. CLIPABLE_LLM_MODEL is
+# leftover for a solo API run if someone forces AGENT_OPERATOR=0.
 LLM_MODEL = os.environ.get("CLIPABLE_LLM_MODEL", "deepseek/deepseek-v4-flash")
 
 
@@ -45,6 +47,7 @@ def raw(job, workdir):
     config.STYLE = style
     apply_options(job, config, fonts)
 
+    is_tiktok = (job["source"] or "youtube") == "tiktok"
     if job["ranges_json"]:
         ranges = json.loads(job["ranges_json"])
     else:
@@ -55,6 +58,10 @@ def raw(job, workdir):
     workdir.mkdir(parents=True, exist_ok=True)
     split_image = Path(job["split_image"]) if job["split_image"] else None
     clips, total_bytes = [], 0
+    tiktok_source = None
+    if is_tiktok:
+        tiktok_source, _method = acquire(job["url"], workdir, source="tiktok")
+        total_bytes = os.path.getsize(tiktok_source)
     for i, (start_s, end_s) in enumerate(ranges, 1):
         start_s = float(start_s or 0)
         end_s = float(end_s) if end_s else start_s + 30
@@ -64,45 +71,120 @@ def raw(job, workdir):
         segdir = workdir if len(ranges) == 1 else workdir / f"range_{i}"
         segdir.mkdir(parents=True, exist_ok=True)
         segment = segdir / "section.mp4"
+        if (not is_tiktok and segment.exists()
+                and not youtube.media_covers(
+                    segment, int((end_s - start_s + min(config.SEGMENT_PAD_S, start_s)
+                                  + config.SEGMENT_PAD_S) * 1000), require_audio=True)):
+            segment.unlink()
         if not segment.exists():
-            youtube.download_section(job["url"], int(start_s * 1000),
-                                     int(end_s * 1000), segment)
-        total_bytes += os.path.getsize(segment)
+            if is_tiktok:
+                clip(tiktok_source, segment, start_s, end_s)
+            else:
+                with downloader.clipinn_transport(youtube):
+                    youtube.download_section(job["url"], int(start_s * 1000),
+                                             int(end_s * 1000), segment)
+        if not is_tiktok:
+            total_bytes += os.path.getsize(segment)
 
-        clip_row = {
-            "clip_id": f"clip_{i:02d}",
-            "candidate_id": f"range_{int(start_s)}_{int(end_s)}",
-            "start_ms": int(start_s * 1000), "end_ms": int(end_s * 1000),
-            "suggested_title": "", "hook_text": "",
-            # download_section pads by SEGMENT_PAD_S, clamped at the start of the video
-            "download_offset_s": min(config.SEGMENT_PAD_S, start_s),
-        }
+        if is_tiktok:
+            _height, segment_duration = probe(segment)
+            clip_row = {
+                "clip_id": f"clip_{i:02d}",
+                "candidate_id": f"range_{int(start_s)}_{int(end_s)}",
+                "start_ms": 0, "end_ms": int(segment_duration * 1000),
+                "suggested_title": "", "hook_text": "",
+                "download_offset_s": 0,
+            }
+        else:
+            clip_row = {
+                "clip_id": f"clip_{i:02d}",
+                "candidate_id": f"range_{int(start_s)}_{int(end_s)}",
+                "start_ms": int(start_s * 1000), "end_ms": int(end_s * 1000),
+                "suggested_title": "", "hook_text": "",
+                # download_section pads by SEGMENT_PAD_S, clamped at the start of the video
+                "download_offset_s": min(config.SEGMENT_PAD_S, start_s),
+            }
         out = render.render_clip(clip_row, segment, workdir / "clips" / style,
                                  split_image=split_image)
         h, dur = probe(out)
         clips.append({"file": str(Path(out).resolve()), "duration_s": round(dur, 1),
                       "height": h})
 
-    return {"acq_method": f"range:{style}", "src_bytes": total_bytes,
+    acq = f"range:full:impersonate:chrome:{style}" if is_tiktok else f"range:{style}"
+    return {"acq_method": acq, "src_bytes": total_bytes,
             "paused": False, "clips": clips}
+
+
+def full_video(job, workdir):
+    """Render the complete source through the normal ClipAble edit pipeline.
+
+    Unlike the scored engine, this intentionally does no moment selection. Unlike
+    the range engine, it acquires the whole source and uses its measured duration
+    so an empty end field means the actual end of the video, not a 30 second default.
+    """
+    os.environ["AGENT_OPERATOR"] = "0"
+    if str(CLIPINN_ROOT) not in sys.path:
+        sys.path.insert(0, str(CLIPINN_ROOT))
+    from clipinn import config, fonts, render, styles
+
+    style = (job["style"] or "blur").strip().lower()
+    if style not in styles.STYLES:
+        raise ValueError(f"unknown style {style!r}; have {', '.join(styles.STYLES)}")
+    config.STYLE = style
+    apply_options(job, config, fonts)
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    source, method = acquire(job["url"], workdir,
+                             source=job["source"] or "youtube")
+    _height, duration_s = probe(source)
+    if duration_s <= 0:
+        raise ValueError("could not determine the source video duration")
+
+    clip_row = {
+        "clip_id": "full_video",
+        "candidate_id": "full_video",
+        "start_ms": 0,
+        "end_ms": int(duration_s * 1000),
+        "suggested_title": "",
+        "hook_text": "",
+        "download_offset_s": 0,
+    }
+    out = render.render_clip(clip_row, Path(source), workdir / "clips" / style,
+                             split_image=Path(job["split_image"]) if job["split_image"] else None)
+    out_height, out_duration = probe(out)
+    return {"acq_method": f"full:{method}:{style}",
+            "src_bytes": os.path.getsize(source), "paused": False,
+            "clips": [{"file": str(Path(out).resolve()),
+                       "duration_s": round(out_duration, 1),
+                       "height": out_height}]}
+
+
+def is_empty_selection(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return "quality bar" in msg or "nothing to render" in msg
+
+
+def arm_operator(config):
+    """Hermes is the brain. Must be written onto the module every job: clipinn.config
+    is imported once and OPERATOR_MODE is computed at import time, so env alone
+    would only win for the first job in this worker."""
+    os.environ["AGENT_OPERATOR"] = "1"
+    config.OPERATOR_MODE = True
+    config.LLM_ENABLED = False
 
 
 def clipinn(job, workdir):
     """Rubric-scored viral clips, 9:16, subtitles burned in.
 
-    Returns paused=True when the engine needs a human decision (no LLM key ->
-    moments must be scored by hand). That is a real product state, not a failure.
+    Returns paused=True when selection (or visual review) needs the brain.
+    The worker pings Hermes; Hermes writes the task file and requeues.
     """
-    # clipinn auto-detects CLAUDECODE=1 and switches to operator mode, where it pauses
-    # and waits for Claude Code to score by hand. A worker started from a Claude Code
-    # session inherits that var and silently stops being a server. Must be set BEFORE
-    # clipinn.config is imported - it reads env at import time.
-    os.environ["AGENT_OPERATOR"] = "0"
     os.environ.setdefault("LLM_MODEL", LLM_MODEL)
 
     if str(CLIPINN_ROOT) not in sys.path:
         sys.path.insert(0, str(CLIPINN_ROOT))
-    from clipinn import pipeline, config, fonts, styles
+    from clipinn import pipeline, config, fonts, styles, youtube
+    arm_operator(config)
 
     # clipinn's CLI sets these module globals before running; the web tier is just
     # another front end, so it does the same. STYLES is the authority on valid names -
@@ -113,12 +195,65 @@ def clipinn(job, workdir):
     config.STYLE = style
     apply_options(job, config, fonts)
 
+    # A normal Shorts URL can be shorter than the default 30-second minimum.
+    # Shrink only that job's window band to its source duration so the existing
+    # candidate/scoring/render pipeline can still find a complete short moment.
+    if ((job["source"] or "youtube") == "youtube"
+            and "/shorts/" in (job["url"] or "").lower()):
+        with downloader.clipinn_transport(youtube):
+            duration_s = float(youtube.video_info(job["url"]).get("duration_s") or 0)
+        if 0 < duration_s < config.MIN_CLIP_SECONDS:
+            upper = max(2, min(config.MAX_CLIP_SECONDS, int(duration_s)))
+            lower = max(1, min(config.MIN_CLIP_SECONDS, int(duration_s * 0.5)))
+            if lower >= upper:
+                lower = upper - 1
+            config.MIN_CLIP_SECONDS = lower
+            config.MAX_CLIP_SECONDS = upper
+            config.validate()
+
     project = f"clipable-{job['id']}"
     split_image = Path(job["split_image"]) if job["split_image"] else None
     # clipinn is URL-only by construction: it probes YouTube metadata and prefers
     # captions over transcription. A local file needs a different front half, so
     # uploads route to a different engine rather than being faked here.
-    completed = pipeline.run(project, job["url"], split_image=split_image)
+    original_download_section = youtube.download_section
+    if (job["source"] or "youtube") == "tiktok":
+        tiktok_source = {}
+
+        def download_tiktok_section(url, start_ms, end_ms, out_path,
+                                    max_res=None, _attempt=1):
+            if "path" not in tiktok_source:
+                tiktok_source_dir = workdir / "tiktok_source"
+                tiktok_source["path"], _method = acquire(
+                    url, tiktok_source_dir, source="tiktok")
+                _height, tiktok_source["duration"] = probe(tiktok_source["path"])
+            pad = config.SEGMENT_PAD_S
+            start = max(0.0, start_ms / 1000 - pad)
+            end = min(tiktok_source["duration"], end_ms / 1000 + pad)
+            if end <= start:
+                raise ValueError("the selected TikTok section is outside the video")
+            clip(tiktok_source["path"], out_path, start, end)
+            return Path(out_path)
+
+        # yt-dlp's TikTok section selector can reject available formats. Fetch the
+        # small source once with Chrome impersonation, then cut each chosen range locally.
+        youtube.download_section = download_tiktok_section
+    download_failures = []
+    try:
+        with downloader.clipinn_transport(youtube) as download_failures:
+            completed = pipeline.run(project, job["url"], split_image=split_image)
+    except RuntimeError as e:
+        # Empty is a finished job, not a crash. The UI already has "no clips passed
+        # the bar". Raising made May wait two hours then see failed.
+        if is_empty_selection(e):
+            return {"acq_method": "clipinn", "src_bytes": None, "paused": False,
+                    "project_dir": str(Path(config.PROJECTS_DIR) / project), "clips": []}
+        if "every segment download failed" in str(e).lower() and download_failures:
+            raise RuntimeError("All selected sections failed to download. "
+                               + download_failures[-1]) from e
+        raise
+    finally:
+        youtube.download_section = original_download_section
 
     pdir = Path(config.PROJECTS_DIR) / project
     manifest = pdir / "clips.json"
@@ -135,8 +270,14 @@ def clipinn(job, workdir):
                   "title_supported": c.get("title_supported"),
                   "title_problem": c.get("title_problem", "")}
                  for c in data.get("clips", [])]
-    return {"acq_method": "clipinn", "src_bytes": None,
-            "paused": not completed, "project_dir": str(pdir), "clips": clips}
+    result = {"acq_method": "clipinn", "src_bytes": None,
+              "paused": not completed, "project_dir": str(pdir), "clips": clips}
+    if completed and clips and download_failures.sections:
+        result["retry_downloads"] = True
+        result["warning"] = (f"{len(download_failures.sections)} selected moment(s) could not be "
+                             "downloaded. Available clips are below. "
+                             + next(iter(download_failures.sections.values())))
+    return result
 
 
 ZONES = ("top", "middle", "bottom")
@@ -325,7 +466,7 @@ def restyle(job, workdir):
                        "title_problem": c.get("title_problem", "")}]}
 
 
-ENGINES = {"raw": raw, "clipinn": clipinn, "restyle": restyle}
+ENGINES = {"raw": raw, "full": full_video, "clipinn": clipinn, "restyle": restyle}
 
 
 # Human labels for the engine's style names. Anything the engine gains that is not

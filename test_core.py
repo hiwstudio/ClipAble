@@ -277,6 +277,31 @@ def test_colliding_zones_are_refused_before_any_work():
     assert "disk exploded" in app.friendly_error("disk exploded")
 
 
+def test_url_must_match_the_from_button():
+    import app
+    assert app.url_ok_for_source("https://youtu.be/abc", "youtube")
+    assert app.url_ok_for_source("https://www.youtube.com/watch?v=abc", "youtube")
+    assert not app.url_ok_for_source("https://www.tiktok.com/@x/video/1", "youtube")
+    assert app.url_ok_for_source("https://www.tiktok.com/@x/video/1", "tiktok")
+    assert app.url_ok_for_source("https://vm.tiktok.com/xyz", "tiktok")
+    assert not app.url_ok_for_source("https://youtu.be/abc", "tiktok")
+
+
+def test_job_source_defaults_youtube_and_accepts_tiktok():
+    import tempfile
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "src.db"
+    y = core.create_job("https://youtu.be/x")
+    assert core.get_job(y)["source"] == "youtube"
+    t = core.create_job("https://www.tiktok.com/@x/video/1", source="tiktok")
+    assert core.get_job(t)["source"] == "tiktok"
+    try:
+        core.create_job("https://youtu.be/x", source="vimeo")
+        raise AssertionError("unknown source must raise")
+    except ValueError:
+        pass
+
+
 def test_multiple_ranges_pair_up_from_repeated_form_fields():
     """A repeated start_s/end_s pair per clip - same names, no indexes needed."""
     from urllib.parse import parse_qsl
@@ -476,6 +501,126 @@ def test_restyle_starts_from_the_clips_own_look():
     assert app._initial_look(styled)["preset"] == "boxed"
 
 
+def test_arm_operator_overrides_import_time_flag():
+    """config.OPERATOR_MODE is set at import; env alone would miss later jobs."""
+    import os, types, engines
+    old = os.environ.get("AGENT_OPERATOR")
+    try:
+        cfg = types.SimpleNamespace(OPERATOR_MODE=False, LLM_ENABLED=True)
+        engines.arm_operator(cfg)
+        assert cfg.OPERATOR_MODE is True and cfg.LLM_ENABLED is False
+        assert os.environ["AGENT_OPERATOR"] == "1"
+    finally:
+        if old is None:
+            os.environ.pop("AGENT_OPERATOR", None)
+        else:
+            os.environ["AGENT_OPERATOR"] = old
+
+
+def test_requeue_only_moves_paused_jobs():
+    import tempfile
+    from pathlib import Path
+    core.DB = Path(tempfile.mkdtemp()) / "rq.db"
+    jid = core.create_job("http://x", engine="clipinn")
+    assert core.requeue_job(jid) is False, "queued must not be requeued"
+    core.db().execute("UPDATE jobs SET status='paused' WHERE id=?", (jid,))
+    assert core.requeue_job(jid) is True
+    assert core.get_job(jid)["status"] == "queued"
+    core.db().execute("UPDATE jobs SET status='running' WHERE id=?", (jid,))
+    assert core.requeue_job(jid) is False, "running must not be laundered"
+
+
+def test_brain_nudge_packs_spawns_once_and_requeues_after_moments():
+    import sys, tempfile
+    from pathlib import Path
+    import brain
+    core.DB = Path(tempfile.mkdtemp()) / "br.db"
+    core.MEDIA = Path(tempfile.mkdtemp())
+    root = Path(tempfile.mkdtemp())
+    pdir = root / "projects" / "clipable-1"
+    pdir.mkdir(parents=True)
+    brain.CLIPINN_ROOT = root
+    jid = core.create_job("http://x", engine="clipinn", max_clips=3, min_score=7.0)
+    # sqlite may assign 1; project folder is clipable-{id}
+    pdir = root / "projects" / f"clipable-{jid}"
+    pdir.mkdir(parents=True, exist_ok=True)
+    core.db().execute("UPDATE jobs SET status='paused' WHERE id=?", (jid,))
+    (pdir / "select_task.json").write_text(json.dumps({
+        "candidates": [{"candidate_id": "c1", "start_ms": 0, "end_ms": 30000,
+                        "duration_s": 30, "text": "hello world " * 80}]
+    }), encoding="utf-8")
+
+    spawned = []
+    class Fake:
+        def __init__(self, args, **kw):
+            spawned.append(args)
+            self.pid = 4242
+
+    assert brain.nudge(jid, hermes=sys.executable, popen=Fake) is True
+    assert spawned and "--query-file" in spawned[0] and "--oneshot" in spawned[0]
+    assert spawned[0][spawned[0].index("--source") + 1] == "tool"
+    assert spawned[0][spawned[0].index("--toolsets") + 1] == "file"
+    assert "--yolo" not in spawned[0]
+    assert spawned[0][spawned[0].index("--in") + 1] == str(pdir)
+    lite = json.loads((pdir / "candidates.lite.json").read_text(encoding="utf-8"))
+    assert lite["n"] == 1 and lite["candidates"][0]["candidate_id"] == "c1"
+    assert len(lite["candidates"][0]["text"]) <= brain.TEXT_CAP
+    prompt = (core.MEDIA / str(jid) / "brain-select.txt").read_text(encoding="utf-8")
+    assert "Quality bar 7.0" in prompt and "up to 3" in prompt
+    assert "Do not call any LLM API" in prompt
+    assert "verbatim quote" not in prompt
+    assert "NEVER transcribe the first sentence" in prompt
+    assert "under 60 characters" in prompt
+
+    real_alive = brain._pid_running
+    try:
+        brain._pid_running = lambda pid: True
+        spawned.clear()
+        assert brain.nudge(jid, hermes=sys.executable, popen=Fake) is True
+        assert spawned == [], "a live brain must not be spawned twice"
+    finally:
+        brain._pid_running = real_alive
+
+    assert brain.requeue(jid) is False, "must not resume before moments.json"
+    (pdir / "moments.json").write_text("[]", encoding="utf-8")
+    assert brain.requeue(jid) is True
+    assert core.get_job(jid)["status"] == "queued"
+
+
+def test_empty_selection_is_done_not_a_crash():
+    import engines
+    assert engines.is_empty_selection(RuntimeError(
+        "No clips cleared the quality bar (6.5). Lower CLIP_QUALITY_BAR"))
+    assert engines.is_empty_selection(RuntimeError(
+        "Visual review rejected every remaining clip — nothing to render."))
+    assert not engines.is_empty_selection(RuntimeError("acquisition failed"))
+
+
+def test_rescue_paused_nudges_stuck_jobs_once():
+    """Idle worker must unstick a pause without anyone opening this chat."""
+    import tempfile
+    from pathlib import Path
+    import worker
+    core.DB = Path(tempfile.mkdtemp()) / "rescue.db"
+    jid = core.create_job("http://x", engine="clipinn")
+    core.db().execute("UPDATE jobs SET status='paused' WHERE id=?", (jid,))
+    seen = []
+    real = worker.brain.nudge, worker.brain.task_kind, worker.brain.already_running, worker.brain.project_dir
+    try:
+        worker.brain.project_dir = lambda i: Path(".")
+        worker.brain.task_kind = lambda p: "select"
+        worker.brain.already_running = lambda i, k: False
+        worker.brain.nudge = lambda i: seen.append(i) or True
+        worker.rescue_paused()
+        assert seen == [jid]
+        worker.brain.already_running = lambda i, k: True
+        worker.rescue_paused()
+        assert seen == [jid], "a live brain must not be nudged again"
+    finally:
+        (worker.brain.nudge, worker.brain.task_kind,
+         worker.brain.already_running, worker.brain.project_dir) = real
+
+
 if __name__ == "__main__":
     test_clip(); test_queue(); test_title_flag(); test_style_picker()
     test_restyle_job(); test_smart_zones(); test_options_reach_the_engine()
@@ -483,6 +628,8 @@ if __name__ == "__main__":
     test_accounts_are_isolated()
     test_rename_carries_the_job_history()
     test_colliding_zones_are_refused_before_any_work()
+    test_url_must_match_the_from_button()
+    test_job_source_defaults_youtube_and_accepts_tiktok()
     test_multiple_ranges_pair_up_from_repeated_form_fields()
     test_raw_engine_renders_one_clip_per_range()
     test_session_cookies_roundtrip_and_reject_tampering()
@@ -492,4 +639,9 @@ if __name__ == "__main__":
     test_text_look_is_validated_before_it_is_stored()
     test_look_picker_offers_every_look_and_preselects_one()
     test_restyle_starts_from_the_clips_own_look()
+    test_arm_operator_overrides_import_time_flag()
+    test_requeue_only_moves_paused_jobs()
+    test_brain_nudge_packs_spawns_once_and_requeues_after_moments()
+    test_empty_selection_is_done_not_a_crash()
+    test_rescue_paused_nudges_stuck_jobs_once()
     print("OK")

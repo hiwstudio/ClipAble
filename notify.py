@@ -14,6 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import requests
+
 ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
 
@@ -41,6 +43,7 @@ _load_env()
 
 API = "https://api.telegram.org/bot{token}/sendMessage"
 LIMIT = 4096          # Telegram's hard cap on a single message
+MAX_UPLOAD = 50 * 1000 * 1000   # the Bot API refuses sendVideo above 50MB
 
 
 def _escape(s):
@@ -89,3 +92,63 @@ def send(text, chat_id=None, token=None):
     except Exception as e:
         print(f"[notify] {type(e).__name__}: {e}", flush=True)
     return False
+
+
+def clip_caption(index, total, clip):
+    """Per-file caption: which clip, its score, and the line to post with it."""
+    bits = [f"<b>{index}/{total}</b>"]
+    if clip.get("title"):
+        bits.append(_escape(clip["title"]))
+    if clip.get("score") is not None:
+        bits.append(f"score {clip['score']}")
+    head = " · ".join(bits)
+    body = _escape(clip.get("hook") or clip.get("caption") or "")
+    return f"{head}\n{body}"[:1000] if body else head[:1000]
+
+
+def send_clip(path, chat_id=None, token=None, caption=""):
+    """Upload one rendered clip. Returns True when Telegram accepted it.
+
+    ponytail: requests, not hand-rolled multipart. A 17MB video through urllib is a
+    correct-but-unreadable block of boundary code, and requests is already installed.
+    """
+    token = token or os.getenv("TELEGRAM_BOT_TOKEN", "")
+    chat_id = chat_id or os.getenv("TELEGRAM_CHAT_ID", "")
+    if not token or not chat_id:
+        print("[notify] no telegram credentials - skipping clip upload", flush=True)
+        return False
+    if not path or not os.path.exists(path):
+        print(f"[notify] clip not on disk: {path}", flush=True)
+        return False
+    size = os.path.getsize(path)
+    if size > MAX_UPLOAD:
+        # The text notification still went out, so the job is not silent - it just
+        # has to be collected from the site instead.
+        print(f"[notify] clip too big for the Bot API "
+              f"({size/1e6:.0f}MB > {MAX_UPLOAD/1e6:.0f}MB): {os.path.basename(path)}", flush=True)
+        return False
+    try:
+        with open(path, "rb") as fh:
+            r = requests.post(
+                f"https://api.telegram.org/bot{token}/sendVideo",
+                data={"chat_id": chat_id, "caption": (caption or "")[:1000],
+                      "parse_mode": "HTML", "supports_streaming": "true"},
+                files={"video": (os.path.basename(path), fh, "video/mp4")},
+                timeout=600)
+        if r.json().get("ok"):
+            return True
+        print(f"[notify] sendVideo refused: {r.text[:300]}", flush=True)
+    except Exception as e:
+        print(f"[notify] sendVideo {type(e).__name__}: {e}", flush=True)
+    return False
+
+
+def send_clips(clips, chat_id=None, token=None):
+    """Upload every rendered clip for one job, in order. Returns (sent, total)."""
+    ready = [c for c in clips if c.get("file")]
+    sent = 0
+    for i, c in enumerate(ready, 1):
+        if send_clip(c["file"], chat_id=chat_id, token=token,
+                     caption=clip_caption(i, len(ready), c)):
+            sent += 1
+    return sent, len(ready)

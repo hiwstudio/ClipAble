@@ -8,3 +8,58 @@ __pycache__/
 logs/
 .env
 .session_secret
+
+# --- added for public release ---
+graphify-out/
+# --- secrets: never commit ---
+.env
+.env.*
+!.env.example
+*secret*
+!*secret*.md
+*credential*
+!*credential*.md
+*token*.json
+*token*.json.*
+tokens/
+*cookie*
+!*cookie*.md
+!*cookie*.py
+*.pem
+*.key
+.local/
+.netlify/
+.wrangler/
+# --- deps / build ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+dist/
+out/
+build/
+.next/
+# --- runtime data ---
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.log
+logs/
+*.bak
+*.bak-*
+*.bak.*
+tmp_*
+temp_*
+_tmp_*
+# --- media (rebuilt or local only) ---
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.m4a
+*.zip
+renders/
+recordings/
